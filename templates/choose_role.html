@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Choose a view | TempWork</title></head>
+<body>
+  <nav><a href="{{ url_for('logout') }}">Log out</a></nav>
+  <h1>How would you like to use TempWork?</h1>
+  <p>This choice is not permanent. You can switch dashboards anytime.</p>
+  <p><a href="{{ url_for('owner_dashboard') }}">I want to hire</a></p>
+  <p><a href="{{ url_for('worker_dashboard') }}">I want to work</a></p>
+</body>
+</html>

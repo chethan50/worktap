@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Worker dashboard | TempWork</title></head>
+<body>
+  <nav><a href="{{ url_for('choose_role') }}">Switch view</a> | <a href="{{ url_for('logout') }}">Log out</a></nav>
+  <h1>Worker dashboard</h1>
+  {% with messages = get_flashed_messages() %}{% if messages %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endif %}{% endwith %}
+  {% if not user.worker_profile %}
+    <p><strong>Your worker profile is incomplete.</strong> <a href="{{ url_for('complete_worker_profile') }}">Complete it before applying.</a></p>
+  {% else %}
+    <p><a href="{{ url_for('complete_worker_profile') }}">Edit worker profile</a></p>
+  {% endif %}
+  <h2>Total earnings from completed jobs: {{ total_earnings }}</h2>
+  <h2>Open jobs</h2>
+  {% for job in open_jobs %}
+    <article>
+      <h3>{{ job.title }} — {{ job.pay }}</h3>
+      <p>{{ job.description }}</p>
+      <p>{{ job.category }} | {{ job.location }} | {{ job.date_needed }} | {{ job.start_time }}–{{ job.end_time }}</p>
+      <p>Slots: {{ job.slots_filled }} of {{ job.slots_needed }} filled</p>
+      <form action="{{ url_for('apply_to_job', job_id=job.id) }}" method="post"><button type="submit">Apply</button></form>
+    </article>
+  {% else %}<p>No open jobs right now.</p>{% endfor %}
+</body>
+</html>

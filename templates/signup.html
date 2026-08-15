@@ -1,46 +1,18 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sign up | TempWork</title>
-</head>
+<head><meta charset="utf-8"><title>Sign up | TempWork</title></head>
 <body>
   <h1>Create your TempWork account</h1>
-
-  <!-- The form sends its values to the /signup route using an HTTP POST. -->
+  {% with messages = get_flashed_messages() %}{% if messages %}
+    {% for message in messages %}<p>{{ message }}</p>{% endfor %}
+  {% endif %}{% endwith %}
+  <!-- The account has no fixed role: the user chooses a dashboard after login. -->
   <form method="post">
-    <p>
-      <label for="name">Name</label><br>
-      <input id="name" name="name" type="text" required>
-    </p>
-
-    <p>
-      <label for="phone">Phone number</label><br>
-      <!-- type="tel" works well with phone keyboards on mobile devices. -->
-      <input id="phone" name="phone" type="tel" required>
-    </p>
-
-    <p>
-      <label for="password">Password</label><br>
-      <!-- type="password" masks typed characters in the browser. -->
-      <input id="password" name="password" type="password" required>
-    </p>
-
-    <fieldset>
-      <legend>I am signing up as a:</legend>
-      <!-- Both radio inputs share a name, allowing only one role selection. -->
-      <label>
-        <input name="role" type="radio" value="owner" required>
-        Business Owner
-      </label>
-      <label>
-        <input name="role" type="radio" value="worker" required>
-        Worker
-      </label>
-    </fieldset>
-
-    <p><button type="submit">Create account</button></p>
+    <p><label>Name <input name="name" required></label></p>
+    <p><label>Email <input name="email" type="email" required></label></p>
+    <p><label>Password <input name="password" type="password" required></label></p>
+    <button type="submit">Create account</button>
   </form>
+  <p><a href="{{ url_for('login') }}">Already have an account? Log in</a></p>
 </body>
 </html>

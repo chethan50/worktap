@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Log in | TempWork</title></head>
+<body>
+  <h1>Log in to TempWork</h1>
+  {% with messages = get_flashed_messages() %}{% if messages %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endif %}{% endwith %}
+  <form method="post">
+    <p><label>Email <input name="email" type="email" required></label></p>
+    <p><label>Password <input name="password" type="password" required></label></p>
+    <button type="submit">Log in</button>
+  </form>
+  <p><a href="{{ url_for('signup') }}">Need an account? Sign up</a></p>
+</body>
+</html>

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Owner dashboard | TempWork</title></head>
+<body>
+  <nav><a href="{{ url_for('choose_role') }}">Switch view</a> | <a href="{{ url_for('logout') }}">Log out</a></nav>
+  <h1>Owner dashboard</h1>
+  {% with messages = get_flashed_messages() %}{% if messages %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endif %}{% endwith %}
+  {% if not user.owner_profile %}<p><strong>Complete your business profile before posting.</strong> <a href="{{ url_for('complete_owner_profile') }}">Complete profile</a></p>{% else %}
+  <h2>Post a new job</h2>
+  <form method="post">
+    <p><label>Title <input name="title" required></label></p>
+    <p><label>Description<br><textarea name="description" required></textarea></label></p>
+    <p><label>Category <input name="category" required></label></p>
+    <p><label>Pay <input name="pay" type="number" min="0" required></label></p>
+    <p><label>Slots needed <input name="slots_needed" type="number" min="1" required></label></p>
+    <p><label>Location <input name="location" required></label></p>
+    <p><label>Date needed <input name="date_needed" type="date" required></label></p>
+    <p><label>Start time <input name="start_time" type="time" required></label></p>
+    <p><label>End time <input name="end_time" type="time" required></label></p>
+    <button type="submit">Post job</button>
+  </form>{% endif %}
+  <h2>Your jobs</h2>
+  {% for job in jobs %}
+    <article>
+      <h3>{{ job.title }} ({{ job.status }})</h3><p>{{ job.slots_filled }} / {{ job.slots_needed }} slots filled</p>
+      <h4>Applications</h4>
+      {% for application in job.applications %}
+        <p>{{ application.worker.name }} — {{ application.status }}
+          {% if application.status == 'pending' %}
+            <form action="{{ url_for('review_application', application_id=application.id, action='accept') }}" method="post" style="display:inline"><button>Accept</button></form>
+            <form action="{{ url_for('review_application', application_id=application.id, action='reject') }}" method="post" style="display:inline"><button>Reject</button></form>
+          {% endif %}
+        </p>
+      {% else %}<p>No applications yet.</p>{% endfor %}
+    </article>
+  {% else %}<p>You have not posted any jobs yet.</p>{% endfor %}
+</body>
+</html>

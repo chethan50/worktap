@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Owner profile | TempWork</title></head>
+<body>
+  <nav><a href="{{ url_for('owner_dashboard') }}">Owner dashboard</a> | <a href="{{ url_for('choose_role') }}">Switch view</a></nav>
+  <h1>Complete your business profile</h1>
+  {% with messages = get_flashed_messages() %}{% if messages %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endif %}{% endwith %}
+  <form method="post">
+    <p><label>Business name <input name="business_name" value="{{ profile.business_name if profile else '' }}" required></label></p>
+    <p><label>Business type <input name="business_type" value="{{ profile.business_type if profile else '' }}" required></label></p>
+    <p><label>Address <input name="address" value="{{ profile.address if profile else '' }}" required></label></p>
+    <button type="submit">Save owner profile</button>
+  </form>
+</body>
+</html>

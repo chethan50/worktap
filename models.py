@@ -1,39 +1,109 @@
-"""Database models for the TempWork application."""
+"""Database tables used by the TempWork marketplace."""
 
 from datetime import datetime
 
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import check_password_hash, generate_password_hash
 
-# Create one shared ORM object. app.py attaches it to the Flask application.
+# This single ORM object is connected to the Flask app in app.py.
 db = SQLAlchemy()
 
 
 class User(db.Model):
-    """A person using TempWork, either a business owner or a worker."""
+    """An account that can hire, work, or do both at different times."""
 
-    # A descriptive table name makes the database easier to inspect later.
     __tablename__ = "users"
 
     id = db.Column(db.Integer, primary_key=True)
+    # Email is now the unique login identifier instead of a phone number.
+    email = db.Column(db.String(255), nullable=False, unique=True, index=True)
     name = db.Column(db.String(120), nullable=False)
-
-    # Phone numbers identify users at login, so each one must be unique.
-    phone = db.Column(db.String(30), nullable=False, unique=True)
-
-    # This stores a secure hash, never the original password text.
+    # Store a hash, not the password itself, so a database leak cannot reveal it.
     password_hash = db.Column(db.String(256), nullable=False)
-
-    # Application code validates that this is either "owner" or "worker".
-    role = db.Column(db.String(20), nullable=False)
-
-    # default=datetime.utcnow fills this in when a new User is created.
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
+    # These relationships make user.owner_profile and user.worker_profile easy
+    # to use in Python. uselist=False enforces the one-profile-per-user idea.
+    owner_profile = db.relationship("OwnerProfile", back_populates="user", uselist=False)
+    worker_profile = db.relationship("WorkerProfile", back_populates="user", uselist=False)
+
     def set_password(self, password):
-        """Hash a password before it is written to the database."""
+        """Hash password before saving it to the password_hash column."""
         self.password_hash = generate_password_hash(password)
 
     def check_password(self, password):
-        """Return True only when password matches this user's stored hash."""
+        """Safely compare a submitted password to the stored hash."""
         return check_password_hash(self.password_hash, password)
+
+
+class OwnerProfile(db.Model):
+    """Extra business details for a user acting as an owner."""
+
+    __tablename__ = "owner_profiles"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, unique=True)
+    business_name = db.Column(db.String(150), nullable=False)
+    business_type = db.Column(db.String(100), nullable=False)
+    address = db.Column(db.String(255), nullable=False)
+
+    user = db.relationship("User", back_populates="owner_profile")
+
+
+class WorkerProfile(db.Model):
+    """Extra information that helps owners evaluate a potential worker."""
+
+    __tablename__ = "worker_profiles"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, unique=True)
+    bio = db.Column(db.Text, nullable=False)
+    skills = db.Column(db.Text, nullable=False)
+    availability = db.Column(db.Text, nullable=False)
+
+    user = db.relationship("User", back_populates="worker_profile")
+
+
+class Job(db.Model):
+    """A temporary shift posted by an owner."""
+
+    __tablename__ = "jobs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    title = db.Column(db.String(150), nullable=False)
+    description = db.Column(db.Text, nullable=False)
+    category = db.Column(db.String(100), nullable=False)
+    pay = db.Column(db.Integer, nullable=False)
+    slots_needed = db.Column(db.Integer, nullable=False)
+    slots_filled = db.Column(db.Integer, nullable=False, default=0)
+    location = db.Column(db.String(255), nullable=False)
+    date_needed = db.Column(db.Date, nullable=False)
+    # Strings accept the browser's time input directly; a later version can
+    # change these to Time columns if it needs time calculations.
+    start_time = db.Column(db.String(10), nullable=False)
+    end_time = db.Column(db.String(10), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="open")
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    owner = db.relationship("User", backref=db.backref("posted_jobs", lazy=True))
+    applications = db.relationship(
+        "Application", back_populates="job", cascade="all, delete-orphan", lazy=True
+    )
+
+
+class Application(db.Model):
+    """A worker's request to fill one slot on a job."""
+
+    __tablename__ = "applications"
+    # One worker should not be able to apply to the same job twice.
+    __table_args__ = (db.UniqueConstraint("job_id", "worker_id", name="unique_job_application"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    job_id = db.Column(db.Integer, db.ForeignKey("jobs.id"), nullable=False)
+    worker_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="pending")
+    applied_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    job = db.relationship("Job", back_populates="applications")
+    worker = db.relationship("User", backref=db.backref("applications", lazy=True))

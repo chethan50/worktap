@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Worker profile | TempWork</title></head>
+<body>
+  <nav><a href="{{ url_for('worker_dashboard') }}">Worker dashboard</a> | <a href="{{ url_for('choose_role') }}">Switch view</a></nav>
+  <h1>Complete your worker profile</h1>
+  {% with messages = get_flashed_messages() %}{% if messages %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endif %}{% endwith %}
+  <form method="post">
+    <p><label>Bio<br><textarea name="bio" required>{{ profile.bio if profile else '' }}</textarea></label></p>
+    <p><label>Skills<br><textarea name="skills" required>{{ profile.skills if profile else '' }}</textarea></label></p>
+    <p><label>Availability<br><textarea name="availability" required>{{ profile.availability if profile else '' }}</textarea></label></p>
+    <button type="submit">Save worker profile</button>
+  </form>
+</body>
+</html>
