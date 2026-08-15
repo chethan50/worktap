@@ -1,0 +1,8 @@
+# Local virtual environment and Python-generated files.
+.venv/
+**/__pycache__/
+*.pyc
+
+# Flask instance data and environment-specific secrets.
+instance/
+.env

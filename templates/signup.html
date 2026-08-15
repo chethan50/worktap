@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign up | TempWork</title>
+</head>
+<body>
+  <h1>Create your TempWork account</h1>
+
+  <!-- The form sends its values to the /signup route using an HTTP POST. -->
+  <form method="post">
+    <p>
+      <label for="name">Name</label><br>
+      <input id="name" name="name" type="text" required>
+    </p>
+
+    <p>
+      <label for="phone">Phone number</label><br>
+      <!-- type="tel" works well with phone keyboards on mobile devices. -->
+      <input id="phone" name="phone" type="tel" required>
+    </p>
+
+    <p>
+      <label for="password">Password</label><br>
+      <!-- type="password" masks typed characters in the browser. -->
+      <input id="password" name="password" type="password" required>
+    </p>
+
+    <fieldset>
+      <legend>I am signing up as a:</legend>
+      <!-- Both radio inputs share a name, allowing only one role selection. -->
+      <label>
+        <input name="role" type="radio" value="owner" required>
+        Business Owner
+      </label>
+      <label>
+        <input name="role" type="radio" value="worker" required>
+        Worker
+      </label>
+    </fieldset>
+
+    <p><button type="submit">Create account</button></p>
+  </form>
+</body>
+</html>
