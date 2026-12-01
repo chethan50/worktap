@@ -1,0 +1,59 @@
+{# Reusable UI fragments for TempWork #}
+
+{% macro stars_display(rating, show_value=true) %}
+{% if rating is not none %}
+<span class="stars-display" aria-label="Rating {{ '%.1f'|format(rating) }} out of 5">
+  {% for i in range(1, 6) %}
+  <svg viewBox="0 0 24 24" class="{{ 'star-filled' if i <= rating|round else 'star-empty' }}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+  </svg>
+  {% endfor %}
+  {% if show_value %}<span class="rating-value">{{ '%.1f'|format(rating) }}</span>{% endif %}
+</span>
+{% else %}
+<span class="inline-flex items-center gap-1 text-sm font-medium text-slate-400">
+  <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+  No reviews yet
+</span>
+{% endif %}
+{% endmacro %}
+
+{% macro distance_badge(km) %}
+<span class="distance-pill">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+  {{ '%.1f'|format(km) }} km away
+</span>
+{% endmacro %}
+
+{% macro category_badge(category) %}
+<span class="category-pill">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+  {{ category }}
+</span>
+{% endmacro %}
+
+{% macro status_badge(status) %}
+<span class="status-badge status-{{ status }}">{{ status }}</span>
+{% endmacro %}
+
+{% macro payment_status_badge(status) %}
+<span class="payment-status-badge payment-status-{{ status }}">{{ status }}</span>
+{% endmacro %}
+
+{% macro pay_display(amount) %}
+<div>
+  <span class="pay-currency">₹</span><span class="pay-amount">{{ amount|inr }}</span>
+</div>
+{% endmacro %}
+
+{% macro verified_badge(worker_profile) %}
+{% if worker_profile and worker_profile.verification_status == 'verified' %}
+<span class="verified-badge" title="ID verified">✓ Verified</span>
+{% endif %}
+{% endmacro %}
+
+{% macro upi_disclaimer() %}
+<p class="text-xs leading-relaxed text-slate-500">
+  TempWork does not process payments. All money moves directly between owner and worker via UPI — we only help coordinate links and track status you report manually.
+</p>
+{% endmacro %}

@@ -1,0 +1,592 @@
+{% extends "base.html" %}
+
+{% block title %}Post a job | TempWork{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-3xl">
+  <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md">
+    <div class="border-b border-slate-100 bg-slate-50 px-6 py-5">
+      <div class="flex items-center gap-3">
+        <span class="grid h-11 w-11 place-items-center rounded-xl bg-brand-100 text-brand-600">
+          <i data-lucide="plus-circle" class="h-6 w-6"></i>
+        </span>
+        <div>
+          <h1 class="text-2xl font-extrabold text-slate-900">Post a new shift</h1>
+          <p class="text-sm text-slate-500">Fill in the details — add location for distance matching.</p>
+        </div>
+      </div>
+    </div>
+
+    <form method="post" class="grid gap-5 p-6 md:grid-cols-2" id="job-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="font-semibold md:col-span-2">
+        <span class="text-sm font-bold text-slate-700">Job title</span>
+        <input class="form-input" name="title" required placeholder="e.g. Weekend retail assistant">
+      </label>
+      <label class="font-semibold md:col-span-2">
+        <span class="text-sm font-bold text-slate-700">Description</span>
+        <textarea class="form-input min-h-[6rem] resize-y" name="description" required placeholder="What will the worker do?"></textarea>
+      </label>
+
+      <!-- Category selection with custom text reveal for "Other" -->
+      <div class="space-y-2">
+        <label class="font-semibold block">
+          <span class="text-sm font-bold text-slate-700">Category</span>
+          <select id="category-choice" class="form-input mt-1 w-full" name="category">
+            {% for category in job_categories %}
+            <option>{{ category }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <div id="custom-category-container" style="display: none;">
+          <label class="font-semibold block">
+            <span class="text-sm font-bold text-slate-700">Specify category</span>
+            <input id="custom-category-input" class="form-input mt-1 w-full" name="custom_category" placeholder="e.g. Landscaping, Photography">
+          </label>
+        </div>
+      </div>
+
+      <label class="font-semibold">
+        <span class="text-sm font-bold text-slate-700">Pay (₹)</span>
+        <input class="form-input" name="pay" type="number" min="0" required placeholder="500">
+      </label>
+
+      <label class="font-semibold">
+        <span class="text-sm font-bold text-slate-700">Slots needed</span>
+        <input class="form-input" name="slots_needed" type="number" min="1" required value="1">
+      </label>
+
+      <!-- Duration selection with custom free-text reveal -->
+      <div class="space-y-2">
+        <label class="font-semibold block">
+          <span class="text-sm font-bold text-slate-700">Duration</span>
+          <select id="duration-choice" class="form-input mt-1 w-full" name="duration_choice">
+            {% for duration in duration_presets %}
+            <option>{{ duration }}</option>
+            {% endfor %}
+            <option>Custom</option>
+          </select>
+        </label>
+        <div id="custom-duration-container" style="display: none;">
+          <label class="font-semibold block">
+            <span class="text-sm font-bold text-slate-700">Custom duration</span>
+            <input id="custom-duration-input" class="form-input mt-1 w-full" name="custom_duration" placeholder="e.g. 2.5 hours, 3 days">
+          </label>
+        </div>
+      </div>
+
+      <label class="font-semibold">
+        <span class="text-sm font-bold text-slate-700">Date needed</span>
+        <input class="form-input" name="date_needed" type="date" required>
+      </label>
+      <label class="font-semibold">
+        <span class="text-sm font-bold text-slate-700">Start time</span>
+        <input class="form-input" name="start_time" type="time" required>
+      </label>
+      <label class="font-semibold">
+        <span class="text-sm font-bold text-slate-700">End time</span>
+        <input class="form-input" name="end_time" type="time" required>
+      </label>
+
+      <!-- Redesigned unified Location control -->
+      <div class="rounded-xl border border-slate-200 bg-slate-50 p-5 md:col-span-2 space-y-4">
+        <div>
+          <div class="flex items-center gap-2">
+            <i data-lucide="map-pin" class="h-5 w-5 text-brand-600"></i>
+            <h2 class="text-base font-bold text-slate-900">Job location</h2>
+            <span class="text-xs font-bold text-rose-500">* Required</span>
+          </div>
+          <p class="mt-1 text-xs text-slate-500">Specify where the shift will take place. Coordinates are optional; distance matching automatically handles text-only locations.</p>
+        </div>
+
+        <!-- Mode selector options -->
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-4" id="location-mode-selector">
+          <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:border-brand-500 transition">
+            <input type="radio" name="location_mode" value="search" checked class="text-brand-600 focus:ring-brand-500 mt-0.5">
+            <div class="ml-2.5">
+              <span class="block text-xs font-bold text-slate-800">Search location</span>
+              <span class="block text-[11px] text-slate-500">Search via map</span>
+            </div>
+          </label>
+
+          <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:border-brand-500 transition">
+            <input type="radio" name="location_mode" value="manual" class="text-brand-600 focus:ring-brand-500 mt-0.5">
+            <div class="ml-2.5">
+              <span class="block text-xs font-bold text-slate-800">Type manually</span>
+              <span class="block text-[11px] text-slate-500">Free text address</span>
+            </div>
+          </label>
+
+          <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:border-brand-500 transition">
+            <input type="radio" name="location_mode" value="current" class="text-brand-600 focus:ring-brand-500 mt-0.5">
+            <div class="ml-2.5">
+              <span class="block text-xs font-bold text-slate-800">Use current location</span>
+              <span class="block text-[11px] text-slate-500">GPS & reverse geocode</span>
+            </div>
+          </label>
+
+          {% if owner_profile and owner_profile.saved_address %}
+          <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:border-brand-500 transition" id="saved-address-option"
+                 data-saved-address="{{ owner_profile.saved_address }}"
+                 data-saved-lat="{{ owner_profile.saved_latitude or '' }}"
+                 data-saved-lon="{{ owner_profile.saved_longitude or '' }}">
+            <input type="radio" name="location_mode" value="saved" class="text-brand-600 focus:ring-brand-500 mt-0.5">
+            <div class="ml-2.5 overflow-hidden">
+              <span class="block text-xs font-bold text-slate-800">Use saved address</span>
+              <span class="block text-[11px] text-slate-500 truncate" title="{{ owner_profile.saved_address }}">{{ owner_profile.saved_address }}</span>
+            </div>
+          </label>
+          {% endif %}
+        </div>
+
+        <!-- Mode 1: Search panel -->
+        <div id="panel-search-location" class="space-y-2">
+          <div class="flex gap-2">
+            <div class="relative flex-1">
+              <input id="location-search-input" type="text" class="form-input w-full pl-9" placeholder="e.g. Indiranagar, Bengaluru or MG Road">
+              <i data-lucide="search" class="absolute left-3 top-3 h-4 w-4 text-slate-400"></i>
+            </div>
+            <button id="btn-search-location" type="button" class="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700 shrink-0">
+              <i data-lucide="search" class="h-4 w-4"></i>
+              Search
+            </button>
+          </div>
+          <div id="search-status-message" class="text-xs text-slate-500" style="display: none;"></div>
+          <!-- Clickable search results -->
+          <div id="search-results-list" class="space-y-1.5 pt-1" style="display: none;"></div>
+          <!-- Manual fallback prompt when search has no results or fails -->
+          <div id="manual-fallback-box" style="display: none;" class="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
+            <p id="manual-fallback-msg" class="text-xs text-amber-900 font-medium"></p>
+            <button id="btn-use-manual-fallback" type="button" class="inline-flex items-center gap-1.5 rounded-md bg-slate-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-900 transition">
+              <i data-lucide="check" class="h-3.5 w-3.5"></i>
+              <span id="btn-manual-fallback-text">Use as location description</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Mode: Manual text input panel -->
+        <div id="panel-manual-location" style="display: none;" class="space-y-2">
+          <div class="flex gap-2">
+            <input id="manual-location-input" type="text" class="form-input w-full" placeholder="e.g. Near Metro Station, Indiranagar 100ft Road">
+            <button id="btn-confirm-manual" type="button" class="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700 shrink-0">
+              <i data-lucide="check" class="h-4 w-4"></i>
+              Set location
+            </button>
+          </div>
+          <p class="text-xs text-slate-500">No map coordinates required. Workers without proximity match will see this shift under "Other" distances.</p>
+        </div>
+
+        <!-- Mode 2: Current location panel -->
+        <div id="panel-current-location" style="display: none;" class="space-y-2">
+          <div class="flex flex-wrap items-center gap-3">
+            <button id="btn-detect-location" type="button" class="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 shadow-sm transition hover:border-brand-600 hover:text-brand-600">
+              <i data-lucide="crosshair" class="h-4 w-4"></i>
+              Detect current location
+            </button>
+            <span id="current-location-status" class="text-xs text-slate-500">Browser will ask for GPS permissions and reverse-geocode your address.</span>
+          </div>
+        </div>
+
+        <!-- Mode 3: Saved address panel -->
+        {% if owner_profile and owner_profile.saved_address %}
+        <div id="panel-saved-location" style="display: none;" class="space-y-2">
+          <div class="flex items-center justify-between rounded-lg border border-brand-200 bg-brand-50/70 p-3">
+            <div class="flex items-center gap-2.5">
+              <i data-lucide="bookmark" class="h-4 w-4 text-brand-600 shrink-0"></i>
+              <div>
+                <p class="text-xs font-bold text-brand-900">Saved Address</p>
+                <p class="text-xs text-slate-700 mt-0.5">{{ owner_profile.saved_address }}</p>
+              </div>
+            </div>
+            <button id="btn-apply-saved" type="button" class="inline-flex items-center gap-1 rounded bg-brand-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-brand-700 shrink-0">
+              Select
+            </button>
+          </div>
+        </div>
+        {% endif %}
+
+        <!-- Confirmed location card -->
+        <div id="confirmed-location-card" style="display: none;" class="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3.5 space-y-3">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-start gap-2.5">
+              <i data-lucide="check-circle-2" class="h-5 w-5 text-emerald-600 mt-0.5 shrink-0"></i>
+              <div>
+                <span class="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                  Confirmed Location
+                </span>
+                <p id="confirmed-address-display" class="text-sm font-semibold text-slate-900 mt-1"></p>
+                <p id="confirmed-coordinates-display" class="text-xs text-emerald-700 mt-0.5"></p>
+              </div>
+            </div>
+            <button id="btn-change-location" type="button" class="text-xs font-bold text-slate-600 hover:text-brand-600 underline shrink-0">
+              Change
+            </button>
+          </div>
+
+          <!-- Prompt to save address for future posts (only for option 1 or 2) -->
+          <div id="save-address-prompt" style="display: none;" class="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-slate-700">Save this address for future job posts?</span>
+            <div class="flex items-center gap-4 text-xs">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="radio" name="save_address" value="yes" class="text-brand-600">
+                <span class="text-slate-800 font-medium">Yes</span>
+              </label>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="radio" name="save_address" value="no" checked class="text-brand-600">
+                <span class="text-slate-800 font-medium">No</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hidden inputs submitted with the form -->
+        <input id="job-location" name="location" type="hidden">
+        <input id="job-latitude" name="latitude" type="hidden">
+        <input id="job-longitude" name="longitude" type="hidden">
+      </div>
+
+      <div class="flex flex-wrap gap-3 md:col-span-2 pt-2">
+        <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">
+          <i data-lucide="send" class="h-4 w-4"></i>
+          Post job
+        </button>
+        <a class="inline-flex items-center rounded-lg border border-slate-300 px-6 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50" href="{{ url_for('owner_dashboard') }}">Cancel</a>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  // Part 1: Duration show/hide
+  const durationChoice = document.getElementById('duration-choice');
+  const customDurationContainer = document.getElementById('custom-duration-container');
+  const customDurationInput = document.getElementById('custom-duration-input');
+
+  function updateDuration() {
+    const isCustom = durationChoice.value === 'Custom';
+    customDurationContainer.style.display = isCustom ? 'block' : 'none';
+    customDurationInput.required = isCustom;
+    if (!isCustom) {
+      customDurationInput.value = '';
+    }
+  }
+  durationChoice.addEventListener('change', updateDuration);
+  updateDuration();
+
+  // Part 2: Category "Other" show/hide
+  const categoryChoice = document.getElementById('category-choice');
+  const customCategoryContainer = document.getElementById('custom-category-container');
+  const customCategoryInput = document.getElementById('custom-category-input');
+
+  function updateCategory() {
+    const isOther = categoryChoice.value === 'Other';
+    customCategoryContainer.style.display = isOther ? 'block' : 'none';
+    customCategoryInput.required = isOther;
+    if (!isOther) {
+      customCategoryInput.value = '';
+    }
+  }
+  categoryChoice.addEventListener('change', updateCategory);
+  updateCategory();
+
+  // Part 3: Unified Location Control
+  const modeRadios = document.querySelectorAll('input[name="location_mode"]');
+  const panelSearch = document.getElementById('panel-search-location');
+  const panelManual = document.getElementById('panel-manual-location');
+  const panelCurrent = document.getElementById('panel-current-location');
+  const panelSaved = document.getElementById('panel-saved-location');
+
+  const btnDetect = document.getElementById('btn-detect-location');
+  const currentStatus = document.getElementById('current-location-status');
+
+  const searchInput = document.getElementById('location-search-input');
+  const btnSearch = document.getElementById('btn-search-location');
+  const searchStatus = document.getElementById('search-status-message');
+  const searchResultsList = document.getElementById('search-results-list');
+
+  const manualInput = document.getElementById('manual-location-input');
+  const btnConfirmManual = document.getElementById('btn-confirm-manual');
+  const manualFallbackBox = document.getElementById('manual-fallback-box');
+  const manualFallbackMsg = document.getElementById('manual-fallback-msg');
+  const btnManualFallbackText = document.getElementById('btn-manual-fallback-text');
+  const btnUseManualFallback = document.getElementById('btn-use-manual-fallback');
+
+  const confirmedCard = document.getElementById('confirmed-location-card');
+  const confirmedAddressDisplay = document.getElementById('confirmed-address-display');
+  const confirmedCoordsDisplay = document.getElementById('confirmed-coordinates-display');
+  const saveAddressPrompt = document.getElementById('save-address-prompt');
+  const btnChangeLocation = document.getElementById('btn-change-location');
+
+  const jobLocationInput = document.getElementById('job-location');
+  const jobLatInput = document.getElementById('job-latitude');
+  const jobLonInput = document.getElementById('job-longitude');
+
+  const savedOption = document.getElementById('saved-address-option');
+  const btnApplySaved = document.getElementById('btn-apply-saved');
+
+  function switchMode(mode) {
+    if (panelSearch) panelSearch.style.display = mode === 'search' ? 'block' : 'none';
+    if (panelManual) panelManual.style.display = mode === 'manual' ? 'block' : 'none';
+    if (panelCurrent) panelCurrent.style.display = mode === 'current' ? 'block' : 'none';
+    if (panelSaved) panelSaved.style.display = mode === 'saved' ? 'block' : 'none';
+
+    if (mode === 'current') {
+      triggerCurrentLocation();
+    } else if (mode === 'saved' && savedOption) {
+      applySavedAddress();
+    } else if (mode === 'manual' && manualInput) {
+      manualInput.focus();
+    }
+  }
+
+  modeRadios.forEach(radio => {
+    radio.addEventListener('change', e => {
+      switchMode(e.target.value);
+    });
+  });
+
+  function setConfirmedLocation(address, lat, lon, allowSaveFuture) {
+    if (!address) return;
+    jobLocationInput.value = address;
+    jobLatInput.value = (lat !== undefined && lat !== null) ? lat : '';
+    jobLonInput.value = (lon !== undefined && lon !== null) ? lon : '';
+
+    confirmedAddressDisplay.textContent = address;
+    if (lat !== undefined && lat !== null && lon !== undefined && lon !== null && lat !== '' && lon !== '') {
+      confirmedCoordsDisplay.textContent = 'Coordinates: ' + Number(lat).toFixed(4) + ', ' + Number(lon).toFixed(4);
+    } else {
+      confirmedCoordsDisplay.textContent = 'Coordinates: Not specified (manual description)';
+    }
+
+    confirmedCard.style.display = 'block';
+
+    if (allowSaveFuture && lat && lon) {
+      saveAddressPrompt.style.display = 'flex';
+      const noRadio = saveAddressPrompt.querySelector('input[value="no"]');
+      if (noRadio) noRadio.checked = true;
+    } else {
+      saveAddressPrompt.style.display = 'none';
+    }
+
+    // Scroll card into view smoothly
+    confirmedCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+  }
+
+  function showManualFallback(text) {
+    if (!manualFallbackBox) return;
+    manualFallbackMsg.textContent = 'No matching map coordinates found for "' + text + '". You can use your entered text directly without coordinates:';
+    btnManualFallbackText.textContent = 'Use "' + text + '" as location';
+    manualFallbackBox.style.display = 'block';
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+  }
+
+  if (btnUseManualFallback) {
+    btnUseManualFallback.addEventListener('click', () => {
+      const q = searchInput.value.trim();
+      if (q) {
+        setConfirmedLocation(q, null, null, false);
+      }
+    });
+  }
+
+  if (btnConfirmManual && manualInput) {
+    btnConfirmManual.addEventListener('click', () => {
+      const val = manualInput.value.trim();
+      if (val) {
+        setConfirmedLocation(val, null, null, false);
+      } else {
+        alert('Please enter a location description.');
+        manualInput.focus();
+      }
+    });
+    manualInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        btnConfirmManual.click();
+      }
+    });
+  }
+
+  // Current location
+  function triggerCurrentLocation() {
+    if (!navigator.geolocation) {
+      currentStatus.textContent = 'Geolocation is not supported by your browser. Please type location manually.';
+      currentStatus.className = 'text-xs text-rose-600 font-semibold';
+      return;
+    }
+    currentStatus.textContent = 'Detecting current position…';
+    currentStatus.className = 'text-xs text-brand-600 font-semibold';
+
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        currentStatus.textContent = 'Reverse-geocoding address from GPS…';
+
+        fetch('/api/geocode/reverse?lat=' + encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lon))
+          .then(res => res.json())
+          .then(data => {
+            if (data.address) {
+              currentStatus.textContent = 'Location confirmed via GPS!';
+              currentStatus.className = 'text-xs text-emerald-600 font-semibold';
+              setConfirmedLocation(data.address, lat, lon, true);
+            } else {
+              const fallback = 'Current location (' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ')';
+              currentStatus.textContent = 'Coordinates found. Address lookup was unavailable.';
+              currentStatus.className = 'text-xs text-slate-500';
+              setConfirmedLocation(fallback, lat, lon, true);
+            }
+          })
+          .catch(() => {
+            const fallback = 'Current location (' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ')';
+            currentStatus.textContent = 'Coordinates set (offline reverse geocoding).';
+            currentStatus.className = 'text-xs text-slate-500';
+            setConfirmedLocation(fallback, lat, lon, true);
+          });
+      },
+      err => {
+        currentStatus.textContent = 'Unable to retrieve GPS location (' + (err.message || 'Permission denied') + '). You can type your location manually.';
+        currentStatus.className = 'text-xs text-rose-600 font-semibold';
+      },
+      { timeout: 10000 }
+    );
+  }
+
+  if (btnDetect) {
+    btnDetect.addEventListener('click', triggerCurrentLocation);
+  }
+
+  // Location search
+  function performSearch() {
+    const q = searchInput.value.trim();
+    if (!q) {
+      searchStatus.textContent = 'Please enter an area, street, or city to search.';
+      searchStatus.style.display = 'block';
+      searchStatus.className = 'text-xs text-amber-600 font-semibold';
+      if (manualFallbackBox) manualFallbackBox.style.display = 'none';
+      return;
+    }
+
+    searchStatus.textContent = 'Searching location…';
+    searchStatus.style.display = 'block';
+    searchStatus.className = 'text-xs text-brand-600 font-semibold';
+    searchResultsList.innerHTML = '';
+    searchResultsList.style.display = 'none';
+    if (manualFallbackBox) manualFallbackBox.style.display = 'none';
+
+    // AbortController for 8 second client timeout
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+    fetch('/api/geocode/search?q=' + encodeURIComponent(q), { signal: controller.signal })
+      .then(res => {
+        clearTimeout(timeoutId);
+        return res.json();
+      })
+      .then(data => {
+        if (!data.results || data.results.length === 0) {
+          searchStatus.textContent = 'No matching locations found for "' + q + '".';
+          searchStatus.className = 'text-xs text-slate-600 font-semibold';
+          showManualFallback(q);
+          return;
+        }
+
+        searchStatus.textContent = 'Found ' + data.results.length + ' matching location' + (data.results.length > 1 ? 's' : '') + '. Click one to select, or use text directly:';
+        searchStatus.className = 'text-xs text-slate-700 font-semibold';
+        searchResultsList.innerHTML = '';
+
+        data.results.forEach((item, index) => {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'w-full text-left p-2.5 rounded-lg border border-slate-200 bg-white hover:border-brand-500 hover:bg-brand-50/40 transition flex items-start gap-2.5 group';
+          card.innerHTML = `
+            <i data-lucide="map-pin" class="h-4 w-4 text-slate-400 group-hover:text-brand-600 mt-0.5 shrink-0"></i>
+            <span class="text-xs text-slate-800 group-hover:text-brand-900 leading-snug">${item.display_name}</span>
+          `;
+          card.addEventListener('click', () => {
+            setConfirmedLocation(item.display_name, item.lat, item.lon, true);
+          });
+          searchResultsList.appendChild(card);
+        });
+
+        // Also add manual text option at the bottom of search results
+        showManualFallback(q);
+        searchResultsList.style.display = 'block';
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+      })
+      .catch(err => {
+        clearTimeout(timeoutId);
+        searchStatus.textContent = 'Location search timed out or was unavailable.';
+        searchStatus.className = 'text-xs text-rose-600 font-semibold';
+        showManualFallback(q);
+      });
+  }
+
+  if (btnSearch) {
+    btnSearch.addEventListener('click', performSearch);
+  }
+  if (searchInput) {
+    searchInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        performSearch();
+      }
+    });
+  }
+
+  // Saved address
+  function applySavedAddress() {
+    if (!savedOption) return;
+    const address = savedOption.dataset.savedAddress;
+    const lat = savedOption.dataset.savedLat ? parseFloat(savedOption.dataset.savedLat) : null;
+    const lon = savedOption.dataset.savedLon ? parseFloat(savedOption.dataset.savedLon) : null;
+    if (address) {
+      setConfirmedLocation(address, lat, lon, false);
+    }
+  }
+
+  if (btnApplySaved) {
+    btnApplySaved.addEventListener('click', applySavedAddress);
+  }
+
+  if (btnChangeLocation) {
+    btnChangeLocation.addEventListener('click', () => {
+      confirmedCard.style.display = 'none';
+      const checkedRadio = document.querySelector('input[name="location_mode"]:checked');
+      if (checkedRadio) {
+        switchMode(checkedRadio.value);
+      }
+    });
+  }
+
+  // Form submission check: never block if text is available
+  const form = document.getElementById('job-form');
+  form.addEventListener('submit', e => {
+    if (!jobLocationInput.value.trim()) {
+      const searchVal = searchInput ? searchInput.value.trim() : '';
+      const manualVal = manualInput ? manualInput.value.trim() : '';
+      const fallback = searchVal || manualVal;
+      if (fallback) {
+        setConfirmedLocation(fallback, null, null, false);
+      } else {
+        e.preventDefault();
+        alert('Please enter or select a location for your job.');
+        const searchRadio = document.querySelector('input[name="location_mode"][value="search"]');
+        if (searchRadio) {
+          searchRadio.checked = true;
+          switchMode('search');
+        }
+        if (searchInput) {
+          searchInput.focus();
+        }
+      }
+    }
+  });
+})();
+if (typeof lucide !== 'undefined') lucide.createIcons();
+</script>
+{% endblock %}

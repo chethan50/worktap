@@ -46,6 +46,12 @@ class OwnerProfile(db.Model):
     business_name = db.Column(db.String(150), nullable=False)
     business_type = db.Column(db.String(100), nullable=False)
     address = db.Column(db.String(255), nullable=False)
+    # Optional UPI VPA used only to generate payment links — TempWork never holds funds.
+    upi_id = db.Column(db.String(100), nullable=True)
+    # Saved address for re-use across job postings
+    saved_address = db.Column(db.String(255), nullable=True)
+    saved_latitude = db.Column(db.Float, nullable=True)
+    saved_longitude = db.Column(db.Float, nullable=True)
 
     user = db.relationship("User", back_populates="owner_profile")
 
@@ -60,6 +66,13 @@ class WorkerProfile(db.Model):
     bio = db.Column(db.Text, nullable=False)
     skills = db.Column(db.Text, nullable=False)
     availability = db.Column(db.Text, nullable=False)
+    # Coordinates are optional: a worker can use TempWork without sharing location.
+    latitude = db.Column(db.Float, nullable=True)
+    longitude = db.Column(db.Float, nullable=True)
+    # UPI VPA where this worker receives payment from job owners.
+    upi_id = db.Column(db.String(100), nullable=True)
+    id_document_filename = db.Column(db.String(255), nullable=True)
+    verification_status = db.Column(db.String(20), nullable=False, default="unverified")
 
     user = db.relationship("User", back_populates="worker_profile")
 
@@ -74,10 +87,15 @@ class Job(db.Model):
     title = db.Column(db.String(150), nullable=False)
     description = db.Column(db.Text, nullable=False)
     category = db.Column(db.String(100), nullable=False)
+    # A readable value such as "Half day" or "3 days" from the posting form.
+    duration = db.Column(db.String(50), nullable=False, default="Not specified")
     pay = db.Column(db.Integer, nullable=False)
     slots_needed = db.Column(db.Integer, nullable=False)
     slots_filled = db.Column(db.Integer, nullable=False, default=0)
     location = db.Column(db.String(255), nullable=False)
+    # A job may have a written location without precise map coordinates.
+    latitude = db.Column(db.Float, nullable=True)
+    longitude = db.Column(db.Float, nullable=True)
     date_needed = db.Column(db.Date, nullable=False)
     # Strings accept the browser's time input directly; a later version can
     # change these to Time columns if it needs time calculations.
@@ -90,6 +108,8 @@ class Job(db.Model):
     applications = db.relationship(
         "Application", back_populates="job", cascade="all, delete-orphan", lazy=True
     )
+    reviews = db.relationship("Review", back_populates="job", cascade="all, delete-orphan")
+    payments = db.relationship("Payment", back_populates="job", cascade="all, delete-orphan")
 
 
 class Application(db.Model):
@@ -107,3 +127,45 @@ class Application(db.Model):
 
     job = db.relationship("Job", back_populates="applications")
     worker = db.relationship("User", backref=db.backref("applications", lazy=True))
+    payments = db.relationship("Payment", back_populates="application", cascade="all, delete-orphan")
+
+
+class Payment(db.Model):
+    """Tracks direct UPI payment coordination between owner and worker.
+
+    TempWork never holds or transfers money — it only records status that
+    participants report after paying/receiving via UPI.
+    """
+
+    __tablename__ = "payments"
+
+    id = db.Column(db.Integer, primary_key=True)
+    job_id = db.Column(db.Integer, db.ForeignKey("jobs.id"), nullable=False)
+    application_id = db.Column(db.Integer, db.ForeignKey("applications.id"), nullable=False)
+    amount = db.Column(db.Integer, nullable=False)
+    payment_type = db.Column(db.String(20), nullable=False)  # "advance" or "remaining"
+    status = db.Column(db.String(20), nullable=False, default="pending")  # pending, sent, confirmed
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    job = db.relationship("Job", back_populates="payments")
+    application = db.relationship("Application", back_populates="payments")
+
+
+class Review(db.Model):
+    """Feedback between an owner and an accepted worker after a completed job."""
+
+    __tablename__ = "reviews"
+    # Including both people means an owner can review each accepted worker once.
+    __table_args__ = (db.UniqueConstraint("job_id", "reviewer_id", "reviewee_id", name="unique_job_review_direction"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    job_id = db.Column(db.Integer, db.ForeignKey("jobs.id"), nullable=False)
+    reviewer_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    reviewee_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    rating = db.Column(db.Integer, nullable=False)
+    comment = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    job = db.relationship("Job", back_populates="reviews")
+    reviewer = db.relationship("User", foreign_keys=[reviewer_id], backref="reviews_written")
+    reviewee = db.relationship("User", foreign_keys=[reviewee_id], backref="reviews_received")

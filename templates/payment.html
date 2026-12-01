@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pay_display, payment_status_badge, upi_disclaimer, verified_badge %}
+
+{% block title %}UPI Payment | TempWork{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-lg">
+  <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md">
+    <div class="border-b border-slate-100 bg-gradient-to-r from-emerald-50 to-teal-50 px-6 py-5">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <p class="text-xs font-bold uppercase tracking-widest text-emerald-700">Direct UPI payment</p>
+          <h1 class="mt-1 text-xl font-extrabold capitalize text-slate-900">{{ payment.payment_type }} payment</h1>
+          <p class="mt-1 text-sm text-slate-600">{{ job.title }}</p>
+        </div>
+        {{ payment_status_badge(payment.status) }}
+      </div>
+    </div>
+
+    <div class="space-y-6 p-6">
+      {{ upi_disclaimer() }}
+
+      <div class="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center">
+        <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Amount</p>
+        <p class="mt-1 text-3xl font-extrabold text-emerald-700">₹{{ payment.amount|inr }}</p>
+        <p class="mt-2 text-sm text-slate-600">
+          {% if is_owner %}Pay to worker: <strong>{{ worker.name }}</strong> {{ verified_badge(worker.worker_profile) }}{% else %}From owner: <strong>{{ owner.name }}</strong>{% endif %}
+        </p>
+      </div>
+
+      {% if worker_has_upi and upi_link %}
+      <div class="rounded-xl border border-slate-200 p-5">
+        <p class="text-sm font-bold text-slate-700">Scan or open in UPI app</p>
+        <div class="mt-4 flex justify-center">
+          <canvas id="payment-qr" class="rounded-lg border border-slate-200 bg-white p-2"></canvas>
+        </div>
+        <a href="{{ upi_link }}" class="mt-4 block break-all text-center text-sm font-bold text-brand-600 hover:text-brand-700">
+          Open UPI payment link
+        </a>
+        <p class="mt-2 text-center text-xs text-slate-500">Worker UPI ID: {{ worker.worker_profile.upi_id }}</p>
+      </div>
+      {% else %}
+      <div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+        {% if not worker_has_upi %}
+        {{ worker.name }} has not added a UPI ID to their worker profile yet. Please ask them to update their profile so a payment link can be generated.
+        {% else %}
+        Unable to generate a payment link. Please check that the worker has a valid UPI ID on their profile.
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <div class="space-y-3 border-t border-slate-100 pt-5">
+        {% if is_owner and payment.status == 'pending' %}
+        <form method="post" action="{{ url_for('mark_payment_sent', payment_id=payment.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="w-full rounded-lg bg-brand-600 py-3 text-sm font-bold text-white transition hover:bg-brand-700">
+            Mark as Sent
+          </button>
+          <p class="mt-2 text-xs text-slate-500">Click after you have sent ₹{{ payment.amount|inr }} via your UPI app.</p>
+        </form>
+        {% elif is_worker and payment.status == 'sent' %}
+        <form method="post" action="{{ url_for('confirm_payment_received', payment_id=payment.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="w-full rounded-lg bg-emerald-600 py-3 text-sm font-bold text-white transition hover:bg-emerald-700">
+            Confirm Received
+          </button>
+          <p class="mt-2 text-xs text-slate-500">Click only after ₹{{ payment.amount|inr }} has arrived in your account.</p>
+        </form>
+        {% elif payment.status == 'confirmed' %}
+        <p class="rounded-lg bg-emerald-50 px-4 py-3 text-center text-sm font-semibold text-emerald-800">
+          Payment confirmed — no further action needed.
+        </p>
+        {% elif is_worker and payment.status == 'pending' %}
+        <p class="rounded-lg bg-slate-50 px-4 py-3 text-center text-sm text-slate-600">
+          Waiting for the owner to send this payment and mark it as sent.
+        </p>
+        {% elif is_owner and payment.status == 'sent' %}
+        <p class="rounded-lg bg-blue-50 px-4 py-3 text-center text-sm text-blue-800">
+          Waiting for {{ worker.name }} to confirm receipt.
+        </p>
+        {% endif %}
+      </div>
+
+      <a href="{{ url_for('owner_dashboard' if is_owner else 'worker_dashboard') }}" class="block text-center text-sm font-semibold text-slate-500 hover:text-slate-700">
+        ← Back to dashboard
+      </a>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+<script>
+(function () {
+  const link = {{ upi_link|tojson }};
+  const canvas = document.getElementById('payment-qr');
+  if (canvas && link && link.includes('pa=') && !link.includes('pa=&')) {
+    QRCode.toCanvas(canvas, link, { width: 220, margin: 1 });
+  }
+})();
+if (typeof lucide !== 'undefined') lucide.createIcons();
+</script>
+{% endblock %}

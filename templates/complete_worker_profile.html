@@ -1,15 +1,99 @@
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Worker profile | TempWork</title></head>
-<body>
-  <nav><a href="{{ url_for('worker_dashboard') }}">Worker dashboard</a> | <a href="{{ url_for('choose_role') }}">Switch view</a></nav>
-  <h1>Complete your worker profile</h1>
-  {% with messages = get_flashed_messages() %}{% if messages %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endif %}{% endwith %}
-  <form method="post">
-    <p><label>Bio<br><textarea name="bio" required>{{ profile.bio if profile else '' }}</textarea></label></p>
-    <p><label>Skills<br><textarea name="skills" required>{{ profile.skills if profile else '' }}</textarea></label></p>
-    <p><label>Availability<br><textarea name="availability" required>{{ profile.availability if profile else '' }}</textarea></label></p>
-    <button type="submit">Save worker profile</button>
-  </form>
-</body>
-</html>
+{% extends "base.html" %}
+
+{% block title %}Worker profile | TempWork{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-2xl">
+  <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md">
+    <div class="border-b border-slate-100 bg-slate-50 px-6 py-5">
+      <div class="flex items-center gap-3">
+        <span class="grid h-11 w-11 place-items-center rounded-xl bg-brand-100 text-brand-600">
+          <i data-lucide="user" class="h-6 w-6"></i>
+        </span>
+        <div>
+          <h1 class="text-2xl font-extrabold text-slate-900">Worker profile</h1>
+          <p class="text-sm text-slate-500">Help owners know your skills — add location for nearby job matching.</p>
+          {% if profile and profile.verification_status == 'verified' %}
+          <span class="verified-badge mt-2 inline-block">✓ Verified</span>
+          {% elif profile and profile.verification_status == 'pending' %}
+          <span class="mt-2 inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">ID review pending</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <form method="post" enctype="multipart/form-data" class="space-y-5 p-6">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% for label, name, value in [
+        ('Bio', 'bio', profile.bio if profile else ''),
+        ('Skills', 'skills', profile.skills if profile else ''),
+        ('Availability', 'availability', profile.availability if profile else '')
+      ] %}
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">{{ label }}</span>
+        <textarea class="form-input min-h-[5rem] resize-y" name="{{ name }}" required placeholder="Tell us about your {{ label|lower }}…">{{ value }}</textarea>
+      </label>
+      {% endfor %}
+
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">UPI ID <span class="font-normal text-slate-400">(optional)</span></span>
+        <input class="form-input" name="upi_id" placeholder="e.g. yourname@okhdfcbank" value="{{ profile.upi_id if profile and profile.upi_id else '' }}">
+        <span class="mt-1 block text-xs text-slate-500">Job owners use this UPI ID to send advance and remaining payments directly to your bank account.</span>
+      </label>
+
+      <input id="latitude" name="latitude" type="hidden" value="{{ profile.latitude if profile and profile.latitude is not none else '' }}">
+      <input id="longitude" name="longitude" type="hidden" value="{{ profile.longitude if profile and profile.longitude is not none else '' }}">
+
+      <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <p class="text-sm font-bold text-slate-700">Location for job matching</p>
+        <p class="mt-1 text-xs text-slate-500">Optional — enables distance grouping on your dashboard.</p>
+        <button id="location-button" type="button" class="mt-3 inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:border-brand-600 hover:text-brand-600">
+          <i data-lucide="map-pin" class="h-4 w-4"></i> Use my current location
+        </button>
+        <p id="location-message" class="mt-2 min-h-[1.25rem] text-sm text-slate-500"></p>
+      </div>
+
+      <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <p class="text-sm font-bold text-slate-700">Government ID <span class="font-normal text-slate-400">(optional)</span></p>
+        <p class="mt-1 text-xs text-slate-500">Upload a photo of your ID for verification. PNG, JPG, GIF, WEBP, or PDF up to 5 MB.</p>
+        <input class="mt-3 block w-full text-sm text-slate-600 file:mr-4 file:rounded-lg file:border-0 file:bg-brand-50 file:px-4 file:py-2 file:text-sm file:font-bold file:text-brand-700" type="file" name="id_document" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf">
+        {% if profile and profile.id_document_filename %}
+        <p class="mt-2 text-xs text-slate-500">Current upload on file{% if profile.verification_status == 'pending' %} — awaiting admin review{% endif %}.</p>
+        {% endif %}
+      </div>
+
+      <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">
+        <i data-lucide="save" class="h-4 w-4"></i> Save profile
+      </button>
+    </form>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const latInput = document.getElementById('latitude');
+  const lngInput = document.getElementById('longitude');
+  const msg = document.getElementById('location-message');
+  if (latInput.value && lngInput.value) {
+    msg.textContent = 'Saved location: ' + parseFloat(latInput.value).toFixed(4) + ', ' + parseFloat(lngInput.value).toFixed(4) + '.';
+    msg.classList.add('text-emerald-700');
+  }
+  document.getElementById('location-button').addEventListener('click', () => {
+    if (!navigator.geolocation) { msg.textContent = 'Location unavailable in this browser.'; return; }
+    msg.textContent = 'Getting location…';
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        latInput.value = pos.coords.latitude;
+        lngInput.value = pos.coords.longitude;
+        msg.textContent = 'Location saved: ' + pos.coords.latitude.toFixed(4) + ', ' + pos.coords.longitude.toFixed(4) + '.';
+        msg.classList.add('text-emerald-700');
+      },
+      () => { msg.textContent = 'Location not shared — you can still save your profile.'; }
+    );
+  });
+})();
+if (typeof lucide !== 'undefined') lucide.createIcons();
+</script>
+{% endblock %}

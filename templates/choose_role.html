@@ -1,11 +1,38 @@
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Choose a view | TempWork</title></head>
-<body>
-  <nav><a href="{{ url_for('logout') }}">Log out</a></nav>
-  <h1>How would you like to use TempWork?</h1>
-  <p>This choice is not permanent. You can switch dashboards anytime.</p>
-  <p><a href="{{ url_for('owner_dashboard') }}">I want to hire</a></p>
-  <p><a href="{{ url_for('worker_dashboard') }}">I want to work</a></p>
-</body>
-</html>
+{% extends "base.html" %}
+
+{% block title %}Choose role | TempWork{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-2xl text-center">
+  <p class="text-xs font-bold uppercase tracking-widest text-brand-600">TempWork dashboard</p>
+  <h1 class="mt-2 text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">How would you like to use TempWork?</h1>
+  <p class="mt-3 text-slate-600">One account can hire and work — switch views anytime.</p>
+
+  <div class="mt-10 grid gap-5 sm:grid-cols-2">
+    <a class="role-card primary group" href="{{ url_for('owner_dashboard') }}">
+      <span class="role-card-icon">
+        <i data-lucide="building-2" class="h-6 w-6"></i>
+      </span>
+      <span class="text-lg font-extrabold">I want to hire</span>
+      <span class="text-sm font-medium text-blue-100">Post shifts and manage applicants</span>
+    </a>
+    <a class="role-card group" href="{{ url_for('worker_dashboard') }}">
+      <span class="role-card-icon">
+        <i data-lucide="hard-hat" class="h-6 w-6"></i>
+      </span>
+      <span class="text-lg font-extrabold text-slate-900">I want to work</span>
+      <span class="text-sm font-medium text-slate-500">Browse nearby jobs and apply</span>
+    </a>
+  </div>
+
+  <div class="mt-10 flex flex-col gap-3 sm:flex-row sm:justify-center">
+    <a class="text-sm font-semibold text-brand-600 hover:text-brand-700" href="{{ url_for('complete_owner_profile') }}">Set up business profile</a>
+    <span class="hidden text-slate-300 sm:inline">·</span>
+    <a class="text-sm font-semibold text-brand-600 hover:text-brand-700" href="{{ url_for('complete_worker_profile') }}">Set up worker profile</a>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>if (typeof lucide !== 'undefined') lucide.createIcons();</script>
+{% endblock %}

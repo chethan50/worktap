@@ -1,18 +1,40 @@
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Sign up | TempWork</title></head>
-<body>
-  <h1>Create your TempWork account</h1>
-  {% with messages = get_flashed_messages() %}{% if messages %}
-    {% for message in messages %}<p>{{ message }}</p>{% endfor %}
-  {% endif %}{% endwith %}
-  <!-- The account has no fixed role: the user chooses a dashboard after login. -->
-  <form method="post">
-    <p><label>Name <input name="name" required></label></p>
-    <p><label>Email <input name="email" type="email" required></label></p>
-    <p><label>Password <input name="password" type="password" required></label></p>
-    <button type="submit">Create account</button>
-  </form>
-  <p><a href="{{ url_for('login') }}">Already have an account? Log in</a></p>
-</body>
-</html>
+{% extends "base.html" %}
+
+{% block title %}Sign up | TempWork{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-md">
+  <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md">
+    <div class="border-b border-slate-100 bg-slate-50 px-6 py-5 text-center">
+      <span class="mx-auto grid h-12 w-12 place-items-center rounded-xl bg-brand-100 text-brand-600">
+        <i data-lucide="user-plus" class="h-6 w-6"></i>
+      </span>
+      <h1 class="mt-4 text-2xl font-extrabold text-slate-900">Create your account</h1>
+      <p class="mt-1 text-sm text-slate-500">Join TempWork in under a minute</p>
+    </div>
+    <form method="post" class="space-y-5 p-6">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Full name</span>
+        <input class="form-input" name="name" required placeholder="Your name">
+      </label>
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Email</span>
+        <input class="form-input" name="email" type="email" autocomplete="email" required placeholder="you@example.com">
+      </label>
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Password</span>
+        <input class="form-input" name="password" type="password" autocomplete="new-password" required>
+      </label>
+      <button type="submit" class="w-full rounded-lg bg-brand-600 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">Create account</button>
+    </form>
+    <p class="border-t border-slate-100 px-6 py-4 text-center text-sm text-slate-600">
+      Already have an account? <a class="font-bold text-brand-600 hover:text-brand-700" href="{{ url_for('login') }}">Log in</a>
+    </p>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>if (typeof lucide !== 'undefined') lucide.createIcons();</script>
+{% endblock %}

@@ -5,4 +5,5 @@
 
 # Flask instance data and environment-specific secrets.
 instance/
+instance/uploads/
 .env

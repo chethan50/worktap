@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}TempWork — Find help today. Find work today.{% endblock %}
+
+{% block content %}
+<section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-brand-800 to-brand-600 px-6 py-16 text-white shadow-2xl sm:px-12 sm:py-24 lg:px-16">
+  <div class="absolute -right-20 -top-20 h-72 w-72 rounded-full bg-white/5 blur-3xl"></div>
+  <div class="absolute -bottom-16 -left-16 h-64 w-64 rounded-full bg-brand-400/20 blur-3xl"></div>
+  <div class="relative max-w-3xl">
+    <p class="inline-flex items-center gap-2 rounded-full bg-white/10 px-4 py-1.5 text-xs font-bold uppercase tracking-widest text-blue-100 ring-1 ring-white/20">
+      <i data-lucide="zap" class="h-3.5 w-3.5"></i>
+      Local work, made simple
+    </p>
+    <h1 class="mt-6 text-4xl font-extrabold leading-tight tracking-tight sm:text-5xl lg:text-6xl">
+      Find help today.<br class="hidden sm:block"> Find work today.
+    </h1>
+    <p class="mt-6 max-w-xl text-lg leading-relaxed text-blue-100/90">
+      TempWork connects local businesses with reliable people for temporary and same-day shifts — with location-aware matching and trusted reviews.
+    </p>
+    <div class="mt-10 flex flex-col gap-3 sm:flex-row">
+      <a class="inline-flex items-center justify-center gap-2 rounded-xl bg-white px-6 py-3.5 text-base font-bold text-brand-700 shadow-lg transition hover:bg-blue-50 hover:shadow-xl" href="{{ url_for('signup') }}">
+        <i data-lucide="user-plus" class="h-5 w-5"></i>
+        Create free account
+      </a>
+      <a class="inline-flex items-center justify-center gap-2 rounded-xl border-2 border-white/30 px-6 py-3.5 text-base font-bold text-white transition hover:border-white/60 hover:bg-white/10" href="{{ url_for('login') }}">
+        <i data-lucide="log-in" class="h-5 w-5"></i>
+        Log in
+      </a>
+    </div>
+  </div>
+</section>
+
+<section class="mt-16 grid gap-6 sm:grid-cols-3">
+  {% for icon, title, desc in [
+    ('map-pin', 'Jobs near you', 'Workers see shifts grouped by distance — nearby, within 15 km, and beyond.'),
+    ('star', 'Trusted reviews', 'Rate owners and workers after every completed job to build reputation.'),
+    ('clock', 'Same-day shifts', 'Post or pick up temporary work with flexible durations from hours to weeks.')
+  ] %}
+  <article class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition hover:border-brand-200 hover:shadow-md">
+    <span class="grid h-11 w-11 place-items-center rounded-xl bg-brand-50 text-brand-600">
+      <i data-lucide="{{ icon }}" class="h-5 w-5"></i>
+    </span>
+    <h2 class="mt-4 text-lg font-extrabold text-slate-900">{{ title }}</h2>
+    <p class="mt-2 text-sm leading-relaxed text-slate-600">{{ desc }}</p>
+  </article>
+  {% endfor %}
+</section>
+
+<section class="mt-16 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm sm:p-12">
+  <h2 class="text-2xl font-extrabold text-slate-900">Ready to get started?</h2>
+  <p class="mx-auto mt-3 max-w-md text-slate-600">Whether you need extra hands or want flexible local work, TempWork has you covered.</p>
+  <a class="mt-6 inline-flex items-center gap-2 rounded-xl bg-brand-600 px-6 py-3.5 font-bold text-white shadow-sm transition hover:bg-brand-700" href="{{ url_for('signup') }}">
+    Join TempWork <i data-lucide="arrow-right" class="h-4 w-4"></i>
+  </a>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>if (typeof lucide !== 'undefined') lucide.createIcons();</script>
+{% endblock %}

@@ -1,25 +1,207 @@
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Worker dashboard | TempWork</title></head>
-<body>
-  <nav><a href="{{ url_for('choose_role') }}">Switch view</a> | <a href="{{ url_for('logout') }}">Log out</a></nav>
-  <h1>Worker dashboard</h1>
-  {% with messages = get_flashed_messages() %}{% if messages %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endif %}{% endwith %}
-  {% if not user.worker_profile %}
-    <p><strong>Your worker profile is incomplete.</strong> <a href="{{ url_for('complete_worker_profile') }}">Complete it before applying.</a></p>
-  {% else %}
-    <p><a href="{{ url_for('complete_worker_profile') }}">Edit worker profile</a></p>
-  {% endif %}
-  <h2>Total earnings from completed jobs: {{ total_earnings }}</h2>
-  <h2>Open jobs</h2>
-  {% for job in open_jobs %}
-    <article>
-      <h3>{{ job.title }} — {{ job.pay }}</h3>
-      <p>{{ job.description }}</p>
-      <p>{{ job.category }} | {{ job.location }} | {{ job.date_needed }} | {{ job.start_time }}–{{ job.end_time }}</p>
-      <p>Slots: {{ job.slots_filled }} of {{ job.slots_needed }} filled</p>
-      <form action="{{ url_for('apply_to_job', job_id=job.id) }}" method="post"><button type="submit">Apply</button></form>
-    </article>
-  {% else %}<p>No open jobs right now.</p>{% endfor %}
-</body>
-</html>
+{% extends "base.html" %}
+{% from "_macros.html" import stars_display, distance_badge, category_badge, pay_display, status_badge, payment_status_badge, upi_disclaimer %}
+
+{% block title %}Worker dashboard | TempWork{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
+  <div class="max-w-2xl">
+    <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Worker dashboard</p>
+    <h1 class="mt-1 text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">Find your next shift</h1>
+    <p class="mt-2 text-slate-600">Browse open jobs near you, apply in one click, and track your applications.</p>
+  </div>
+  <div class="flex shrink-0 flex-col gap-3 sm:flex-row">
+    <div class="earnings-highlight">
+      <p class="label">Completed job earnings</p>
+      <p class="amount"><span class="text-lg font-bold">₹</span>{{ total_earnings|inr }}</p>
+      <p class="mt-1 text-xs text-emerald-800/80">Pay owed from completed shifts</p>
+    </div>
+    <div class="earnings-highlight" style="background:linear-gradient(135deg,#eff6ff 0%,#dbeafe 100%);border-color:#bfdbfe;">
+      <p class="label" style="color:#1d4ed8;">Confirmed UPI received</p>
+      <p class="amount" style="color:#1e40af;"><span class="text-lg font-bold">₹</span>{{ confirmed_payments_total|inr }}</p>
+      <p class="mt-1 text-xs text-blue-800/80">Payments you confirmed via UPI</p>
+    </div>
+  </div>
+</div>
+
+{% if pending_payments %}
+<section class="mt-8 rounded-2xl border border-amber-200 bg-amber-50/60 p-5">
+  <div class="mb-3 flex items-center gap-2">
+    <i data-lucide="wallet" class="h-5 w-5 text-amber-700"></i>
+    <h2 class="font-extrabold text-amber-900">Payments awaiting your action</h2>
+  </div>
+  {{ upi_disclaimer() }}
+  <div class="mt-4 space-y-3">
+    {% for payment in pending_payments %}
+    <div class="flex flex-col gap-3 rounded-xl border border-amber-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <p class="font-bold text-slate-900">{{ payment.job.title }} — {{ payment.payment_type }} (₹{{ payment.amount|inr }})</p>
+        <p class="mt-1 text-sm text-slate-500">From {{ payment.job.owner.name }}</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        {{ payment_status_badge(payment.status) }}
+        <a class="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700" href="{{ url_for('view_payment', payment_id=payment.id) }}">
+          {% if payment.status == 'sent' %}Confirm received{% else %}View payment{% endif %}
+        </a>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<div class="mt-8">
+  <p class="mb-3 text-sm font-semibold text-slate-700">Filter by category</p>
+  <div class="flex flex-wrap gap-2" id="category-filters">
+    {% for category in job_filter_categories %}
+    <button
+      type="button"
+      data-filter="{{ category|lower }}"
+      class="filter-chip rounded-full border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-600 transition hover:border-brand-600 hover:text-brand-600{% if category == 'All' %} is-active{% endif %}"
+    >{{ category }}</button>
+    {% endfor %}
+  </div>
+</div>
+
+<p id="filter-empty-message" class="mt-6 hidden rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">
+  No jobs match this filter.
+</p>
+
+{% macro job_card(item) %}
+{% set job = item.job %}
+<article data-card data-category="{{ job.category|lower }}" class="job-card-marketplace">
+  <div class="flex flex-wrap items-start justify-between gap-2">
+    {{ category_badge(job.category) }}
+    {% if item.distance is not none %}{{ distance_badge(item.distance) }}{% endif %}
+  </div>
+  <h3 class="mt-4 text-xl font-bold leading-snug text-slate-900">{{ job.title }}</h3>
+  <p class="mt-2 line-clamp-3 flex-1 text-sm leading-relaxed text-slate-600">{{ job.description }}</p>
+  <ul class="mt-4 space-y-1.5 text-sm text-slate-500">
+    <li class="flex items-center gap-2"><i data-lucide="map-pin" class="h-4 w-4 shrink-0 text-slate-400"></i>{{ job.location }}</li>
+    <li class="flex items-center gap-2"><i data-lucide="calendar" class="h-4 w-4 shrink-0 text-slate-400"></i>{{ job.date_needed }} · {{ job.start_time }}–{{ job.end_time }}</li>
+    <li class="flex items-center gap-2"><i data-lucide="clock" class="h-4 w-4 shrink-0 text-slate-400"></i>{{ job.duration }}</li>
+  </ul>
+  <div class="mt-4 flex items-center gap-2 border-t border-slate-100 pt-4 text-sm">
+    <i data-lucide="building-2" class="h-4 w-4 shrink-0 text-slate-400"></i>
+    <span class="font-semibold text-slate-700">{{ job.owner.name }}</span>
+    <span class="text-slate-300">·</span>
+    {{ stars_display(item.owner_rating) }}
+  </div>
+  <div class="mt-5 flex items-end justify-between gap-3 border-t border-slate-100 pt-4">
+    <div>
+      <p class="text-xs font-bold uppercase tracking-wide text-emerald-700">Pay</p>
+      {{ pay_display(job.pay) }}
+    </div>
+    <form action="{{ url_for('apply_to_job', job_id=job.id) }}" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">
+        <i data-lucide="send" class="h-4 w-4"></i> Apply now
+      </button>
+    </form>
+  </div>
+</article>
+{% endmacro %}
+
+{% for label, items, group_class, icon in [
+  ('Nearby — under 5 km', nearby_jobs, 'nearby', 'navigation'),
+  ('Within 15 km', within_fifteen_jobs, 'within', 'route'),
+  ('Other jobs', other_jobs, 'other', 'globe')
+] %}
+{% if items %}
+<section class="job-group-section mt-10" data-job-group>
+  <div class="job-group-header {{ group_class }}">
+    <i data-lucide="{{ icon }}" class="h-5 w-5 shrink-0"></i>
+    <div>
+      <h2 class="text-lg font-extrabold">{{ label }}</h2>
+      <p class="text-sm font-medium opacity-80">{{ items|length }} open {{ 'job' if items|length == 1 else 'jobs' }}</p>
+    </div>
+  </div>
+  <div class="job-group-body {{ group_class }}">
+    <div class="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+      {% for item in items %}{{ job_card(item) }}{% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endfor %}
+
+{% if not nearby_jobs and not within_fifteen_jobs and not other_jobs %}
+<div class="mt-10 rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+  <i data-lucide="briefcase" class="mx-auto h-12 w-12 text-slate-300"></i>
+  <h2 class="mt-4 text-xl font-bold text-slate-800">No open jobs right now</h2>
+  <p class="mt-2 text-slate-500">Check back soon — new shifts are posted regularly.</p>
+</div>
+{% endif %}
+
+{% if has_more_jobs %}
+<div class="mt-8 text-center">
+  <a class="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-6 py-3 text-sm font-bold text-slate-700 transition hover:border-brand-600 hover:text-brand-600" href="{{ url_for('worker_dashboard', limit=next_limit) }}">
+    <i data-lucide="chevron-down" class="h-4 w-4"></i>
+    Load more jobs (showing {{ jobs_limit }} of {{ total_open_jobs }})
+  </a>
+</div>
+{% endif %}
+
+<section class="mt-14">
+  <div class="mb-5 flex items-center gap-2">
+    <i data-lucide="clipboard-list" class="h-5 w-5 text-brand-600"></i>
+    <h2 class="text-xl font-extrabold text-slate-900">Your applications</h2>
+  </div>
+  <div class="space-y-3">
+    {% for application in my_applications %}
+    <div class="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <p class="font-bold text-slate-900">{{ application.job.title }}</p>
+        <p class="mt-0.5 text-sm text-slate-500">{{ application.job.location }} · Applied {{ application.applied_at.strftime('%d %b %Y') if application.applied_at else '' }}</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        {{ status_badge(application.status) }}
+        {% if application.job.status == 'completed' and application.status == 'accepted' %}
+        <a class="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800 ring-1 ring-amber-200 transition hover:bg-amber-100" href="{{ url_for('leave_review', job_id=application.job.id) }}">
+          <i data-lucide="star" class="h-4 w-4"></i> Leave review
+        </a>
+        {% endif %}
+      </div>
+    </div>
+    {% else %}
+    <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+      <i data-lucide="inbox" class="mx-auto h-10 w-10 text-slate-300"></i>
+      <p class="mt-3 font-semibold text-slate-600">No applications yet</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function applyCategoryFilter(filter) {
+  let anyVisible = false;
+  document.querySelectorAll('[data-job-group]').forEach(section => {
+    let sectionVisible = 0;
+    section.querySelectorAll('[data-card]').forEach(card => {
+      const show = filter === 'all' || card.dataset.category === filter;
+      card.hidden = !show;
+      card.style.display = show ? '' : 'none';
+      if (show) { sectionVisible++; anyVisible = true; }
+    });
+    section.hidden = sectionVisible === 0;
+    section.style.display = sectionVisible === 0 ? 'none' : '';
+  });
+  const emptyMsg = document.getElementById('filter-empty-message');
+  if (emptyMsg) {
+    emptyMsg.classList.toggle('hidden', anyVisible);
+    emptyMsg.style.display = anyVisible ? 'none' : 'block';
+  }
+}
+
+document.querySelectorAll('.filter-chip').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.filter-chip').forEach(b => b.classList.remove('is-active'));
+    btn.classList.add('is-active');
+    applyCategoryFilter(btn.dataset.filter);
+  });
+});
+if (typeof lucide !== 'undefined') lucide.createIcons();
+</script>
+{% endblock %}

@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+
+{% block title %}Leave a review | TempWork{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-lg">
+  <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md">
+    <div class="border-b border-slate-100 bg-gradient-to-r from-amber-50 to-orange-50 px-6 py-5">
+      <div class="flex items-center gap-3">
+        <span class="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-amber-700">
+          <i data-lucide="star" class="h-6 w-6"></i>
+        </span>
+        <div>
+          <p class="text-xs font-bold uppercase tracking-widest text-amber-700">Rate your experience</p>
+          <h1 class="text-xl font-extrabold text-slate-900">{{ job.title }}</h1>
+        </div>
+      </div>
+    </div>
+
+    <form method="post" class="space-y-6 p-6" id="review-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Who are you reviewing?</span>
+        <select class="form-input mt-1.5" name="reviewee_id" required>
+          {% for person in reviewees %}
+          <option value="{{ person.id }}">{{ person.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <fieldset>
+        <legend class="text-sm font-bold text-slate-700">Your rating</legend>
+        <p class="mt-1 text-xs text-slate-500">Click or hover over the stars — 1 is poor, 5 is excellent.</p>
+        <div class="mt-3 flex items-center">
+          <div class="star-rating" id="star-rating" role="radiogroup" aria-label="Star rating">
+            {% for star in range(1, 6) %}
+            <button type="button" data-star="{{ star }}" aria-label="{{ star }} star{{ 's' if star != 1 else '' }}">
+              <svg viewBox="0 0 24 24" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+              </svg>
+            </button>
+            {% endfor %}
+          </div>
+          <span class="star-rating-label" id="rating-label">Select a rating</span>
+        </div>
+        <input type="hidden" name="rating" id="rating-input" required>
+      </fieldset>
+
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Comment <span class="font-normal text-slate-400">(optional)</span></span>
+        <textarea class="form-input mt-1.5 min-h-[7rem] resize-y" name="comment" placeholder="Share what went well or what could improve…"></textarea>
+      </label>
+
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <button type="submit" class="inline-flex items-center justify-center gap-2 rounded-lg bg-brand-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700 hover:shadow-md">
+          <i data-lucide="send" class="h-4 w-4"></i>
+          Submit review
+        </button>
+        <a class="text-center text-sm font-semibold text-slate-500 transition hover:text-slate-700" href="{{ url_for('owner_dashboard' if user.id == job.owner_id else 'worker_dashboard') }}">Cancel</a>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const labels = ['', 'Poor', 'Fair', 'Good', 'Very good', 'Excellent'];
+  const stars = document.querySelectorAll('#star-rating button');
+  const input = document.getElementById('rating-input');
+  const label = document.getElementById('rating-label');
+  let selected = 0;
+
+  function paint(count, hover) {
+    stars.forEach(btn => {
+      const n = parseInt(btn.dataset.star, 10);
+      btn.classList.remove('is-active', 'is-hover');
+      if (hover && n <= count) btn.classList.add('is-active');
+      else if (!hover && n <= selected) btn.classList.add('is-active');
+    });
+    label.textContent = hover ? labels[count] : (selected ? labels[selected] : 'Select a rating');
+    label.style.color = '';
+  }
+
+  stars.forEach(btn => {
+    const n = parseInt(btn.dataset.star, 10);
+    btn.addEventListener('mouseenter', () => paint(n, true));
+    btn.addEventListener('mouseleave', () => paint(selected, false));
+    btn.addEventListener('click', () => {
+      selected = n;
+      input.value = n;
+      paint(selected, false);
+    });
+  });
+
+  document.getElementById('review-form').addEventListener('submit', e => {
+    if (!input.value) {
+      e.preventDefault();
+      label.textContent = 'Please select a rating';
+      label.style.color = '#dc2626';
+    }
+  });
+})();
+if (typeof lucide !== 'undefined') lucide.createIcons();
+</script>
+{% endblock %}
