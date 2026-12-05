@@ -79,12 +79,20 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
-          {% if job.status == 'filled' or (job.status == 'open' and job.slots_filled > 0 and (job.date_needed <= today or all_attendance_verified)) %}
+          {% if job.status in ['open', 'filled'] and accepted_apps and (job.date_needed <= today or all_attendance_verified) %}
           <form action="{{ url_for('complete_job', job_id=job.id) }}" method="post">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 sm:text-sm">
               <i data-lucide="check-circle" class="h-4 w-4"></i>
               {% if all_attendance_verified %}Complete &amp; Release Remaining 70% UPI{% else %}Mark as Completed{% endif %}
+            </button>
+          </form>
+          {% endif %}
+          {% if job.status in ['open', 'filled'] and not (job.payments|rejectattr('status', 'equalto', 'pending')|list) %}
+          <form action="{{ url_for('cancel_job', job_id=job.id) }}" method="post" onsubmit="return confirm('Cancel this job? Pending applicants and hired workers will see it as cancelled.');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 sm:text-sm">
+              <i data-lucide="x-circle" class="h-4 w-4"></i> Cancel job
             </button>
           </form>
           {% endif %}
@@ -179,6 +187,17 @@
               <span>{{ application.end_otp }}</span>
               {% if application.shift_stage == 'completed' %}<span class="font-sans text-xs font-bold text-emerald-600">✓</span>{% endif %}
             </span>
+            {% endif %}
+            {% if application.shift_stage != 'completed' and job.status in ['open', 'filled'] %}
+            {% if (application.otp_failed_attempts or 0) >= max_otp_attempts %}
+            <span class="status-badge status-rejected">Check-in locked</span>
+            {% endif %}
+            <form action="{{ url_for('reset_shift_otp', application_id=application.id) }}" method="post">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-600 transition hover:border-brand-300 hover:text-brand-600" title="Issue new codes if they leaked or check-in is locked">
+                <i data-lucide="refresh-cw" class="h-3.5 w-3.5"></i> New codes
+              </button>
+            </form>
             {% endif %}
           </div>
         </div>

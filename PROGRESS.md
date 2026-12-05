@@ -92,3 +92,17 @@ This living log records meaningful project changes in plain language. Add a date
   - Updated `login_required` and `logout` in `app.py` to use `session.pop("user_id", None)` to preserve the CSRF session token across auth flows.
   - Verified that POST requests without CSRF token are blocked with 400 Bad Request, while authorized POST actions succeed.
 - Verified test coverage with updated `verify_build.py`.
+
+## 2026-12-05 — security hardening, correctness fixes and broader job coverage
+
+- **Admin access** is now an explicit `is_admin` flag granted with `flask --app app make-admin EMAIL`. The old `ADMIN_EMAILS` setting was removed: signup doesn't verify email, so anyone could register an admin address first.
+- **OTP brute-force protection**: check-in locks after 5 wrong codes; owners see "Check-in locked" and can issue new codes. Codes are compared in constant time.
+- **Login and signup protection**: 5 failed logins per account/IP lock for 15 minutes; signup is rate limited, needs an 8+ character password and no longer reveals which emails are registered.
+- **Secrets and debug**: no hard-coded session secret (random key stored in `instance/secret_key` if `SECRET_KEY` is unset); debug mode is opt-in through `FLASK_DEBUG`; HttpOnly/SameSite session cookies.
+- **Logout** is a CSRF-protected POST.
+- **UPI IDs** are validated and URL-encoded in payment links.
+- **Geocoding proxy** caches results, respects Nominatim's 1 request/second limit, validates input, and no longer leaks internal error text.
+- **Rejected ID documents** are deleted from disk.
+- **Correctness**: atomic slot claiming (no overfilled jobs); jobs complete only once the work date arrives or all hired workers verified attendance; pagination happens in SQL with a capped limit; owner/worker dashboards no longer run one query per applicant or job; "On-Time" relabelled "Show-Up" because it measures check-ins; deprecated `datetime.utcnow` replaced.
+- **New features**: owners can cancel jobs (before any payment is sent), workers can withdraw pending applications, and categories expanded from 10 to 29 fields (healthcare, driving, security, care work, creative, finance, agriculture, manufacturing and more) with matching smart suggestions.
+- Added `README.md`, refreshed `.env.example`, and a second test suite (`run_hardening_tests`) covering every fix above.

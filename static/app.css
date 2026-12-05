@@ -249,6 +249,7 @@ button.quick-filter-chip.is-active:hover {
 .status-rejected { background: #fee2e2; color: #991b1b; }
 .status-filled { background: #dbeafe; color: #1e40af; }
 .status-completed { background: #e0e7ff; color: #3730a3; }
+.status-cancelled, .status-withdrawn { background: #f1f5f9; color: #475569; }
 
 /* KPI Summary Cards */
 .kpi-card {

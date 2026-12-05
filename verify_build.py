@@ -9,7 +9,7 @@ import re
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app import (
-    ADMIN_EMAILS,
+    MAX_OTP_ATTEMPTS,
     advance_amount,
     app,
     build_upi_link,
@@ -47,6 +47,12 @@ def get_csrf(client, path=None):
     return ""
 
 
+def logout(client):
+    """Log out through the CSRF-protected POST endpoint (GET is no longer allowed)."""
+    token = get_csrf(client, "/choose-role")
+    return client.post("/logout", data={"csrf_token": token})
+
+
 def post_with_csrf(client, url, data=None, follow_redirects=False, fetch_path=None):
     payload = dict(data or {})
     if "csrf_token" not in payload:
@@ -63,7 +69,6 @@ def run_tests():
         )
         reset_db()
         admin_email = "admin@test.com"
-        ADMIN_EMAILS.add(admin_email)
 
         client = app.test_client()
 
@@ -88,7 +93,8 @@ def run_tests():
         # ---------------------------------------------------------
         owner = create_user("Owner One", "owner@test.com")
         worker = create_user("Worker One", "worker@test.com")
-        create_user("Admin", admin_email)
+        admin_user = create_user("Admin", admin_email)
+        admin_user.is_admin = True
 
         db.session.add(
             OwnerProfile(
@@ -136,7 +142,7 @@ def run_tests():
         self_apply_resp = post_with_csrf(client, f"/jobs/{job.id}/apply", follow_redirects=True)
         assert b"You cannot apply to your own job" in self_apply_resp.get_data()
         assert Application.query.filter_by(job_id=job.id, worker_id=owner.id).first() is None
-        client.get("/logout")
+        logout(client)
 
         # ---------------------------------------------------------
         # Bug 1: Worker sets upi_id on profile form
@@ -160,7 +166,7 @@ def run_tests():
 
         # Apply to job
         post_with_csrf(client, f"/jobs/{job.id}/apply")
-        client.get("/logout")
+        logout(client)
 
         # Owner accepts application -> advance payment created
         post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
@@ -205,7 +211,7 @@ def run_tests():
         post_with_csrf(client, f"/payments/{advance.id}/mark-sent")
         advance = db.session.get(Payment, advance.id)
         assert advance.status == "sent"
-        client.get("/logout")
+        logout(client)
 
         post_with_csrf(client, "/login", data={"email": "worker@test.com", "password": "pass123"})
         resp = client.get(f"/payments/{advance.id}")
@@ -216,7 +222,7 @@ def run_tests():
         # ---------------------------------------------------------
         # Complete job -> remaining payment
         # ---------------------------------------------------------
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
         post_with_csrf(client, f"/jobs/{job.id}/complete")
         remaining = Payment.query.filter_by(payment_type="remaining").first()
@@ -249,10 +255,10 @@ def run_tests():
         db.session.commit()
 
         # Worker applies and owner accepts (1 of 2 slots filled)
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "worker@test.com", "password": "pass123"})
         post_with_csrf(client, f"/jobs/{partial_job.id}/apply")
-        client.get("/logout")
+        logout(client)
 
         post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
         p_app = Application.query.filter_by(job_id=partial_job.id, worker_id=worker.id).first()
@@ -299,7 +305,7 @@ def run_tests():
         assert man_job.longitude is None
 
         # Verify worker dashboard cleanly handles job with no coordinates in "other"
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "worker@test.com", "password": "pass123"})
         w_dash = client.get("/dashboard/worker")
         assert w_dash.status_code == 200
@@ -309,7 +315,7 @@ def run_tests():
         # Reviews and self-review protection
         # ---------------------------------------------------------
         # Owner reviews worker for first completed job
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
         post_with_csrf(
             client,
@@ -334,14 +340,15 @@ def run_tests():
         assert os.path.exists(".env.example"), ".env.example file must exist"
         with open(".env.example", "r", encoding="utf-8") as f:
             env_content = f.read()
-            assert "ADMIN_EMAILS=" in env_content
+            assert "SECRET_KEY=" in env_content
+            assert "make-admin" in env_content, ".env.example must explain how to grant admin rights"
 
         profile = WorkerProfile.query.filter_by(user_id=worker.id).first()
         profile.verification_status = "pending"
         profile.id_document_filename = "test.png"
         db.session.commit()
 
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": admin_email, "password": "pass123"})
         resp = client.get("/admin/verifications")
         assert resp.status_code == 200
@@ -349,7 +356,7 @@ def run_tests():
         assert db.session.get(WorkerProfile, profile.id).verification_status == "verified"
 
         # Non-admin blocked from admin page
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "worker@test.com", "password": "pass123"})
         non_admin_resp = client.get("/admin/verifications")
         assert non_admin_resp.status_code in [302, 403, 404]
@@ -381,7 +388,7 @@ def run_tests():
         assert fresh_rel["label"] == "New Talent"
 
         # Owner profile page renders cleanly without unused upi_id input
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
         owner_prof_resp = client.get("/complete-profile/owner")
         assert owner_prof_resp.status_code == 200
@@ -495,7 +502,7 @@ def run_tests():
         # ---------------------------------------------------------
         create_user("No Profile User", "noprofile@test.com")
         db.session.commit()
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "noprofile@test.com", "password": "pass123"})
         no_prof_html = client.get("/dashboard/worker").get_data(as_text=True)
         assert "Complete your worker profile to apply for shifts" in no_prof_html
@@ -507,7 +514,7 @@ def run_tests():
         assert "/complete-profile/worker" in direct_apply_resp.headers["Location"]
 
         # Fresh worker (with NO GPS coordinates) sees badges, search, quick filters, and tailored apply UI
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "fresh@test.com", "password": "pass123"})
         w_html = client.get("/dashboard/worker").get_data(as_text=True)
         assert "WorkTap" in w_html
@@ -547,7 +554,7 @@ def run_tests():
         assert task_app.pitch == "4 years frontend Tailwind & Flask experience — portfolio ready."
 
         # Owner sees New Talent badge & task pitch, accepts shift -> auto-generates 4-digit start_otp & end_otp + 30% advance
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
         owner_before_accept = client.get("/dashboard/owner").get_data(as_text=True)
         assert "New Talent" in owner_before_accept
@@ -573,7 +580,7 @@ def run_tests():
         assert db.session.get(Payment, shift_advance.id).status == "sent"
 
         # Worker verifies Start OTP -> checked_in, confirms 30% advance UPI, verifies End OTP -> completed
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "fresh@test.com", "password": "pass123"})
 
         # Wrong Start OTP rejected
@@ -623,17 +630,17 @@ def run_tests():
         db.session.refresh(shift_app)
         assert shift_app.shift_stage == "completed"
 
-        # Reliability badge updates to proven score ("✓ 1 Shift • 100% On-Time")
+        # Reliability badge updates to proven score ("✓ 1 Shift • 100% Show-Up")
         proven_rel = worker_reliability(fresh_worker.id)
         assert proven_rel["count"] == 1
         assert proven_rel["pct"] == 100
-        assert proven_rel["label"] == "✓ 1 Shift • 100% On-Time"
+        assert proven_rel["label"] == "✓ 1 Shift • 100% Show-Up"
 
         # Owner completes shift (triggers remaining 70% UPI = ₹700) and leaves 5-star review for worker
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
         owner_verified_html = client.get("/dashboard/owner").get_data(as_text=True)
-        assert "✓ 1 Shift • 100% On-Time" in owner_verified_html
+        assert "✓ 1 Shift • 100% Show-Up" in owner_verified_html
         post_with_csrf(client, f"/jobs/{urgent_shift.id}/complete")
         rem_payment = Payment.query.filter_by(application_id=shift_app.id, payment_type="remaining").first()
         assert rem_payment is not None and rem_payment.amount == 700
@@ -646,7 +653,7 @@ def run_tests():
         assert Review.query.filter_by(job_id=urgent_shift.id, reviewer_id=owner.id, reviewee_id=fresh_worker.id).count() == 1
 
         # Worker leaves mutual 5-star review for owner
-        client.get("/logout")
+        logout(client)
         post_with_csrf(client, "/login", data={"email": "fresh@test.com", "password": "pass123"})
         post_with_csrf(
             client,
@@ -655,9 +662,217 @@ def run_tests():
         )
         assert Review.query.filter_by(job_id=urgent_shift.id, reviewer_id=fresh_worker.id, reviewee_id=owner.id).count() == 1
 
-        ADMIN_EMAILS.discard(admin_email)
         print("ALL WORKTAP FEATURES, AUDIT FIXES, AND REGRESSION TESTS PASSED SUCCESSFULLY!")
+
+
+def run_hardening_tests():
+    """Regression tests for the December 2026 security and correctness fixes."""
+    import app as app_module
+    from app import build_upi_link, login_ip_limiter, login_limiter, signup_limiter
+
+    app.config["TESTING"] = True
+    with app.app_context():
+        reset_db()
+        for limiter in (login_limiter, login_ip_limiter, signup_limiter):
+            limiter.events.clear()
+        client = app.test_client()
+
+        # S4: no hard-coded, guessable session secret
+        assert app.config["SECRET_KEY"] != "tempwork-development-secret"
+        assert len(app.config["SECRET_KEY"]) >= 32
+
+        # S8: logout only via POST (GET would allow cross-site logout)
+        assert client.get("/logout").status_code == 405
+
+        # S3/S7: password policy and non-revealing duplicate message on signup
+        short = post_with_csrf(client, "/signup", data={"name": "Shorty", "email": "short@test.com", "password": "abc"},
+                               follow_redirects=True, fetch_path="/signup")
+        assert b"at least 8 characters" in short.get_data()
+        assert User.query.filter_by(email="short@test.com").first() is None
+        ok = post_with_csrf(client, "/signup", data={"name": "Asha", "email": "asha@test.com", "password": "longpassword1"},
+                            follow_redirects=True, fetch_path="/signup")
+        assert b"Account created" in ok.get_data()
+        dup = post_with_csrf(client, "/signup", data={"name": "Asha2", "email": "asha@test.com", "password": "longpassword1"},
+                             follow_redirects=True, fetch_path="/signup")
+        assert b"already registered" not in dup.get_data()
+        assert b"couldn&#39;t create an account" in dup.get_data() or b"couldn't create an account" in dup.get_data()
+
+        # S1: signing up with any email never grants admin; only the CLI does
+        assert User.query.filter_by(email="asha@test.com").first().is_admin is False
+        post_with_csrf(client, "/login", data={"email": "asha@test.com", "password": "longpassword1"}, fetch_path="/login")
+        assert client.get("/admin/verifications").status_code == 302
+        runner = app.test_cli_runner()
+        result = runner.invoke(args=["make-admin", "ASHA@test.com"])
+        assert result.exit_code == 0 and "now an admin" in result.output, result.output
+        assert client.get("/admin/verifications").status_code == 200
+        assert runner.invoke(args=["make-admin", "nobody@test.com"]).exit_code != 0
+        runner.invoke(args=["make-admin", "asha@test.com", "--revoke"])
+        assert client.get("/admin/verifications").status_code == 302
+        logout(client)
+
+        # S3: login lockout after repeated failures, even with the right password afterwards
+        for _ in range(5):
+            post_with_csrf(client, "/login", data={"email": "asha@test.com", "password": "wrong-pass"}, fetch_path="/login")
+        locked = post_with_csrf(client, "/login", data={"email": "asha@test.com", "password": "longpassword1"},
+                                follow_redirects=True, fetch_path="/login")
+        assert b"Too many failed login attempts" in locked.get_data()
+        login_limiter.events.clear()
+        login_ip_limiter.events.clear()
+
+        # Seed an owner, two workers and jobs
+        owner = create_user("Owner Two", "owner2@test.com")
+        worker = create_user("Worker Two", "worker2@test.com")
+        other = create_user("Worker Three", "worker3@test.com")
+        db.session.add(OwnerProfile(user_id=owner.id, business_name="Cafe", business_type="Food", address="1 Road"))
+        db.session.add(WorkerProfile(user_id=worker.id, bio="b", skills="s", availability="a", upi_id="worker2@okaxis"))
+        db.session.add(WorkerProfile(user_id=other.id, bio="b", skills="s", availability="a"))
+        future_job = Job(owner_id=owner.id, title="Future Shift", description="d", category="Hospitality",
+                         pay=1000, slots_needed=1, location="X", date_needed=date.today() + timedelta(days=3),
+                         start_time="09:00", end_time="17:00")
+        cancel_job = Job(owner_id=owner.id, title="Cancel Me", description="d", category="Retail",
+                         pay=500, slots_needed=2, location="Y", date_needed=date.today() + timedelta(days=2),
+                         start_time="09:00", end_time="17:00")
+        db.session.add_all([future_job, cancel_job])
+        db.session.commit()
+
+        # S9: UPI IDs are validated and crafted values can't inject link parameters
+        post_with_csrf(client, "/login", data={"email": "worker2@test.com", "password": "pass123"}, fetch_path="/login")
+        bad_upi = post_with_csrf(client, "/complete-profile/worker",
+                                 data={"bio": "b", "skills": "s", "availability": "a", "upi_id": "evil@upi&am=1"},
+                                 follow_redirects=True)
+        assert b"valid UPI ID" in bad_upi.get_data()
+        assert db.session.get(User, worker.id).worker_profile.upi_id == "worker2@okaxis"
+        crafted = db.session.get(User, other.id)
+        crafted.worker_profile.upi_id = "evil@upi&am=1"
+        assert build_upi_link(crafted, 100, "advance") is None
+        crafted.worker_profile.upi_id = None
+        db.session.commit()
+
+        # Worker applies to both jobs, withdraws nothing yet
+        post_with_csrf(client, f"/jobs/{future_job.id}/apply")
+        post_with_csrf(client, f"/jobs/{cancel_job.id}/apply")
+        logout(client)
+        post_with_csrf(client, "/login", data={"email": "worker3@test.com", "password": "pass123"}, fetch_path="/login")
+        post_with_csrf(client, f"/jobs/{future_job.id}/apply")
+        post_with_csrf(client, f"/jobs/{cancel_job.id}/apply")
+        # Withdraw a pending application
+        other_cancel_app = Application.query.filter_by(job_id=cancel_job.id, worker_id=other.id).first()
+        wd = post_with_csrf(client, f"/applications/{other_cancel_app.id}/withdraw", follow_redirects=True)
+        assert b"Application withdrawn" in wd.get_data()
+        assert db.session.get(Application, other_cancel_app.id).status == "withdrawn"
+        logout(client)
+
+        # Owner accepts worker2 on the 1-slot future job; a second accept is refused (no overfill)
+        post_with_csrf(client, "/login", data={"email": "owner2@test.com", "password": "pass123"}, fetch_path="/login")
+        app_w2 = Application.query.filter_by(job_id=future_job.id, worker_id=worker.id).first()
+        app_w3 = Application.query.filter_by(job_id=future_job.id, worker_id=other.id).first()
+        post_with_csrf(client, f"/applications/{app_w2.id}/accept")
+        over = post_with_csrf(client, f"/applications/{app_w3.id}/accept", follow_redirects=True)
+        assert b"filled and cannot accept" in over.get_data()
+        db.session.refresh(future_job)
+        assert future_job.slots_filled == 1 and future_job.status == "filled"
+        assert db.session.get(Application, app_w3.id).status == "pending"
+
+        # Correctness: a filled job dated in the future can't be completed before work happens
+        early = post_with_csrf(client, f"/jobs/{future_job.id}/complete", follow_redirects=True)
+        assert b"can be completed once its work date arrives" in early.get_data()
+        assert db.session.get(Job, future_job.id).status == "filled"
+        assert Payment.query.filter_by(job_id=future_job.id, payment_type="remaining").count() == 0
+        logout(client)
+
+        # S2: OTP brute force is locked after MAX_OTP_ATTEMPTS wrong guesses
+        post_with_csrf(client, "/login", data={"email": "worker2@test.com", "password": "pass123"}, fetch_path="/login")
+        db.session.refresh(app_w2)
+        wrong = "0000" if app_w2.start_otp != "0000" else "1111"
+        for _ in range(MAX_OTP_ATTEMPTS):
+            post_with_csrf(client, f"/applications/{app_w2.id}/verify-otp", data={"otp_type": "start", "otp": wrong})
+        blocked = post_with_csrf(client, f"/applications/{app_w2.id}/verify-otp",
+                                 data={"otp_type": "start", "otp": app_w2.start_otp}, follow_redirects=True)
+        assert b"locked" in blocked.get_data()
+        db.session.refresh(app_w2)
+        assert app_w2.shift_stage == "hired"
+        assert app_w2.otp_failed_attempts == MAX_OTP_ATTEMPTS
+        logout(client)
+
+        # Owner issues new codes, which unlocks check-in
+        post_with_csrf(client, "/login", data={"email": "owner2@test.com", "password": "pass123"}, fetch_path="/login")
+        old_start = app_w2.start_otp
+        owner_html = client.get("/dashboard/owner").get_data(as_text=True)
+        assert "Check-in locked" in owner_html
+        post_with_csrf(client, f"/applications/{app_w2.id}/reset-otp")
+        db.session.refresh(app_w2)
+        assert app_w2.otp_failed_attempts == 0
+        assert len(app_w2.start_otp) == 4 and app_w2.start_otp != app_w2.end_otp
+        logout(client)
+        post_with_csrf(client, "/login", data={"email": "worker2@test.com", "password": "pass123"}, fetch_path="/login")
+        ok_start = post_with_csrf(client, f"/applications/{app_w2.id}/verify-otp",
+                                  data={"otp_type": "start", "otp": app_w2.start_otp}, follow_redirects=True)
+        assert b"Start OTP verified" in ok_start.get_data(), old_start
+        logout(client)
+
+        # Cancel job: allowed while only pending payments exist; pending payments are removed
+        post_with_csrf(client, "/login", data={"email": "owner2@test.com", "password": "pass123"}, fetch_path="/login")
+        app_cancel = Application.query.filter_by(job_id=cancel_job.id, worker_id=worker.id).first()
+        post_with_csrf(client, f"/applications/{app_cancel.id}/accept")
+        assert Payment.query.filter_by(job_id=cancel_job.id).count() == 1
+        cancelled = post_with_csrf(client, f"/jobs/{cancel_job.id}/cancel", follow_redirects=True)
+        assert b"Job cancelled" in cancelled.get_data()
+        assert db.session.get(Job, cancel_job.id).status == "cancelled"
+        assert db.session.get(Application, app_cancel.id).status == "cancelled"
+        assert db.session.get(Application, other_cancel_app.id).status == "withdrawn"
+        assert Payment.query.filter_by(job_id=cancel_job.id).count() == 0
+        # A job with a payment already marked sent can't be cancelled
+        adv = Payment.query.filter_by(application_id=app_w2.id, payment_type="advance").first()
+        post_with_csrf(client, f"/payments/{adv.id}/mark-sent")
+        refused = post_with_csrf(client, f"/jobs/{future_job.id}/cancel", follow_redirects=True)
+        assert b"already sent" in refused.get_data()
+        assert db.session.get(Job, future_job.id).status == "filled"
+        assert "Cancel job" not in client.get("/dashboard/owner").get_data(as_text=True).split("Future Shift", 1)[1].split("Applicants", 1)[0]
+        logout(client)
+
+        # Pagination: oversized limits are capped instead of loading everything
+        post_with_csrf(client, "/login", data={"email": "worker3@test.com", "password": "pass123"}, fetch_path="/login")
+        assert client.get("/dashboard/worker?limit=999999").status_code == 200
+        assert client.get("/dashboard/worker?limit=-5").status_code == 200
+
+        # S6: geocoding validates input and never leaks internal error text
+        assert client.get("/api/geocode/reverse?lat=abc&lon=1").status_code == 400
+        assert client.get("/api/geocode/reverse?lat=95&lon=1").status_code == 400
+        original_urlopen = app_module.urllib.request.urlopen
+
+        def failing_urlopen(*args, **kwargs):
+            raise OSError("secret-internal-host:1234 refused")
+
+        app_module.urllib.request.urlopen = failing_urlopen
+        app_module.geocode_limiter.events.clear()
+        try:
+            failed = client.get("/api/geocode/search?q=uniquequery123")
+        finally:
+            app_module.urllib.request.urlopen = original_urlopen
+        assert failed.status_code == 502
+        assert "secret-internal-host" not in failed.get_data(as_text=True)
+        logout(client)
+
+        # S10: rejecting an ID verification deletes the stored document
+        doc_name = "deadbeefcafebabe.png"
+        doc_path = os.path.join(app.config["UPLOAD_FOLDER"], doc_name)
+        with open(doc_path, "wb") as handle:
+            handle.write(b"fake")
+        profile = db.session.get(User, other.id).worker_profile
+        profile.id_document_filename = doc_name
+        profile.verification_status = "pending"
+        admin = create_user("Admin Two", "admin2@test.com")
+        admin.is_admin = True
+        db.session.commit()
+        post_with_csrf(client, "/login", data={"email": "admin2@test.com", "password": "pass123"}, fetch_path="/login")
+        post_with_csrf(client, f"/admin/verifications/{profile.id}/reject", fetch_path="/admin/verifications")
+        assert not os.path.exists(doc_path)
+        assert db.session.get(WorkerProfile, profile.id).id_document_filename is None
+        logout(client)
+
+    print("ALL HARDENING TESTS PASSED SUCCESSFULLY!")
 
 
 if __name__ == "__main__":
     run_tests()
+    run_hardening_tests()

@@ -1,12 +1,17 @@
 """Database tables used by the WorkTap marketplace."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import check_password_hash, generate_password_hash
 
 # This single ORM object is connected to the Flask app in app.py.
 db = SQLAlchemy()
+
+
+def utc_now():
+    """Naive UTC timestamp (replaces the deprecated datetime.utcnow)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class User(db.Model):
@@ -20,7 +25,10 @@ class User(db.Model):
     name = db.Column(db.String(120), nullable=False)
     # Store a hash, not the password itself, so a database leak cannot reveal it.
     password_hash = db.Column(db.String(256), nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    # Admin rights are granted explicitly (``flask --app app make-admin EMAIL``),
+    # never inferred from an email address, because signup does not verify email.
+    is_admin = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     # These relationships make user.owner_profile and user.worker_profile easy
     # to use in Python. uselist=False enforces the one-profile-per-user idea.
@@ -46,7 +54,7 @@ class OwnerProfile(db.Model):
     business_name = db.Column(db.String(150), nullable=False)
     business_type = db.Column(db.String(100), nullable=False)
     address = db.Column(db.String(255), nullable=False)
-    # Optional UPI VPA used only to generate payment links — WorkTap never holds funds.
+    # Legacy column, no longer shown: payments always go to the worker's UPI ID.
     upi_id = db.Column(db.String(100), nullable=True)
     # Saved address for re-use across job postings
     saved_address = db.Column(db.String(255), nullable=True)
@@ -106,7 +114,7 @@ class Job(db.Model):
     start_time = db.Column(db.String(10), nullable=False)
     end_time = db.Column(db.String(10), nullable=False)
     status = db.Column(db.String(20), nullable=False, default="open")
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     owner = db.relationship("User", backref=db.backref("posted_jobs", lazy=True))
     applications = db.relationship(
@@ -134,7 +142,9 @@ class Application(db.Model):
     end_otp = db.Column(db.String(4), nullable=True)
     # Shift attendance lifecycle: "hired" -> "checked_in" -> "completed"
     shift_stage = db.Column(db.String(20), nullable=False, default="hired")
-    applied_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    # Wrong OTP guesses; check-in locks at MAX_OTP_ATTEMPTS until the owner issues new codes.
+    otp_failed_attempts = db.Column(db.Integer, nullable=False, default=0)
+    applied_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     job = db.relationship("Job", back_populates="applications")
     worker = db.relationship("User", backref=db.backref("applications", lazy=True))
@@ -156,7 +166,7 @@ class Payment(db.Model):
     amount = db.Column(db.Integer, nullable=False)
     payment_type = db.Column(db.String(20), nullable=False)  # "advance" or "remaining"
     status = db.Column(db.String(20), nullable=False, default="pending")  # pending, sent, confirmed
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     job = db.relationship("Job", back_populates="payments")
     application = db.relationship("Application", back_populates="payments")
@@ -175,7 +185,7 @@ class Review(db.Model):
     reviewee_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     rating = db.Column(db.Integer, nullable=False)
     comment = db.Column(db.Text, nullable=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     job = db.relationship("Job", back_populates="reviews")
     reviewer = db.relationship("User", foreign_keys=[reviewer_id], backref="reviews_written")

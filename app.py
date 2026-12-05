@@ -2,19 +2,24 @@
 
 import json
 import os
+import re
 import secrets
+import threading
+import time
 import urllib.request
 import uuid
+from collections import OrderedDict, defaultdict, deque
 from math import asin, cos, radians, sin, sqrt
 from datetime import date, datetime
 from functools import wraps
 from urllib.parse import quote
 
+import click
 from dotenv import load_dotenv
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from flask_wtf.csrf import CSRFProtect
 import segno
-from sqlalchemy import text
+from sqlalchemy import text, update
 from werkzeug.utils import secure_filename
 
 from models import Application, Job, OwnerProfile, Payment, Review, User, WorkerProfile, db
@@ -22,42 +27,102 @@ from models import Application, Job, OwnerProfile, Payment, Review, User, Worker
 load_dotenv()
 
 app = Flask(__name__, instance_relative_config=True)
+os.makedirs(app.instance_path, exist_ok=True)
 
-# Sessions are signed with this secret. Set SECRET_KEY in .env for a real app;
-# the fallback is only convenient while learning locally.
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "tempwork-development-secret")
+
+def load_secret_key():
+    """Use SECRET_KEY from the environment, else a random key persisted in instance/.
+
+    There is deliberately no hard-coded fallback: a guessable key would let
+    anyone forge session cookies and log in as any user.
+    """
+    key = os.environ.get("SECRET_KEY", "").strip()
+    if key:
+        return key
+    key_path = os.path.join(app.instance_path, "secret_key")
+    if os.path.exists(key_path):
+        with open(key_path, encoding="utf-8") as key_file:
+            stored = key_file.read().strip()
+        if stored:
+            return stored
+    key = secrets.token_hex(32)
+    with open(key_path, "w", encoding="utf-8") as key_file:
+        key_file.write(key)
+    return key
+
+
+app.config["SECRET_KEY"] = load_secret_key()
 app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get("DATABASE_URL", "sqlite:///tempwork.db")
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["UPLOAD_FOLDER"] = os.path.join(app.instance_path, "uploads")
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB ID uploads
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
 ALLOWED_ID_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "pdf"}
 
-class AdminEmailList(list):
-    """List of admin emails supporting add/discard for set-like tests."""
+MIN_PASSWORD_LENGTH = 8
+MAX_OTP_ATTEMPTS = 5
+LOGIN_MAX_FAILURES = 5
+LOGIN_WINDOW_SECONDS = 15 * 60
+UPI_ID_PATTERN = re.compile(r"^[A-Za-z0-9._\-]{2,256}@[A-Za-z][A-Za-z0-9.\-]{1,63}$")
+NOMINATIM_CONTACT = os.environ.get("NOMINATIM_CONTACT", "").strip()
 
-    def add(self, email):
-        if email not in self:
-            self.append(email)
-
-    def discard(self, email):
-        if email in self:
-            self.remove(email)
-
-
-# Comma-separated admin emails, loaded from environment.
-# Set in .env:  ADMIN_EMAILS=admin@example.com,other@example.com
-ADMIN_EMAILS = AdminEmailList(
-    email.strip()
-    for email in os.environ.get("ADMIN_EMAILS", "").split(",")
-    if email.strip()
-)
-
+# Part-time work spans every field, so categories cover blue-collar, white-collar,
+# care, creative and student-friendly gigs. "Other" still accepts free text.
 JOB_CATEGORIES = (
-    "Hospitality", "Retail", "Cleaning", "Home Services", "Software/IT",
-    "Hardware/Technical", "Delivery", "Event Staff", "Tutoring/Education", "Other",
+    "Hospitality", "Food & Kitchen", "Retail", "Sales & Marketing", "Customer Support",
+    "Cleaning", "Home Services", "Construction & Labour", "Warehouse & Logistics",
+    "Delivery", "Driving", "Security", "Event Staff", "Healthcare", "Elderly & Childcare",
+    "Pet Care", "Beauty & Wellness", "Fitness & Sports", "Tutoring/Education",
+    "Software/IT", "Hardware/Technical", "Design & Creative", "Photography & Video",
+    "Writing & Translation", "Data Entry & Admin", "Accounting & Finance",
+    "Agriculture", "Manufacturing", "Other",
 )
 DURATION_PRESETS = ("1 hour", "Half day", "1 day", "2 days", "1 week", "2 weeks", "1 month")
 JOBS_PAGE_SIZE = 20
+JOBS_MAX_LIMIT = 500
+
+
+class SlidingWindowLimiter:
+    """Small in-process limiter: at most `limit` events per key in `window` seconds.
+
+    Good enough for a single server process. Behind several workers, swap it
+    for Flask-Limiter with a shared Redis store.
+    """
+
+    def __init__(self, limit, window):
+        self.limit, self.window = limit, window
+        self.events = defaultdict(deque)
+        self.lock = threading.Lock()
+
+    def _trim(self, key, now):
+        queue = self.events[key]
+        while queue and now - queue[0] > self.window:
+            queue.popleft()
+        return queue
+
+    def is_blocked(self, key):
+        with self.lock:
+            return len(self._trim(key, time.monotonic())) >= self.limit
+
+    def hit(self, key):
+        with self.lock:
+            now = time.monotonic()
+            self._trim(key, now).append(now)
+
+    def reset(self, key):
+        with self.lock:
+            self.events.pop(key, None)
+
+
+login_limiter = SlidingWindowLimiter(LOGIN_MAX_FAILURES, LOGIN_WINDOW_SECONDS)
+login_ip_limiter = SlidingWindowLimiter(LOGIN_MAX_FAILURES * 4, LOGIN_WINDOW_SECONDS)
+signup_limiter = SlidingWindowLimiter(10, 60 * 60)
+geocode_limiter = SlidingWindowLimiter(1, 1.0)  # Nominatim policy: max 1 request/second
+_geocode_cache = OrderedDict()
+_geocode_cache_lock = threading.Lock()
+GEOCODE_CACHE_SIZE = 500
 
 db.init_app(app)
 csrf = CSRFProtect(app)
@@ -67,6 +132,9 @@ with app.app_context():
     db.create_all()
     if db.engine.dialect.name == "sqlite":
         required_columns = {
+            "users": {
+                "is_admin": "BOOLEAN NOT NULL DEFAULT 0",
+            },
             "owner_profiles": {
                 "upi_id": "VARCHAR(100)",
                 "saved_address": "VARCHAR(255)",
@@ -93,6 +161,7 @@ with app.app_context():
                 "start_otp": "VARCHAR(4)",
                 "end_otp": "VARCHAR(4)",
                 "shift_stage": "VARCHAR(20) NOT NULL DEFAULT 'hired'",
+                "otp_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
             },
         }
         for table_name, new_columns in required_columns.items():
@@ -101,6 +170,19 @@ with app.app_context():
                 if column_name not in columns:
                     db.session.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}"))
         db.session.commit()
+
+
+@app.cli.command("make-admin")
+@click.argument("email")
+@click.option("--revoke", is_flag=True, help="Remove admin rights instead of granting them.")
+def make_admin_command(email, revoke):
+    """Grant (or revoke) admin rights for an existing account."""
+    user = User.query.filter_by(email=email.strip().lower()).first()
+    if user is None:
+        raise click.ClickException(f"No account found for {email}. Sign up first, then run this again.")
+    user.is_admin = not revoke
+    db.session.commit()
+    click.echo(f"{user.email} is {'no longer' if revoke else 'now'} an admin.")
 
 
 @app.template_filter("inr")
@@ -117,7 +199,8 @@ def shared_template_data():
         "job_categories": JOB_CATEGORIES,
         "job_filter_categories": ("All", *JOB_CATEGORIES),
         "duration_presets": DURATION_PRESETS,
-        "is_admin": user.email in ADMIN_EMAILS if user else False,
+        "is_admin": bool(user and user.is_admin),
+        "max_otp_attempts": MAX_OTP_ATTEMPTS,
         "logged_in_user": user,
         "today": date.today(),
     }
@@ -126,6 +209,30 @@ def shared_template_data():
 def average_rating(user_id):
     """Return a user's received-review average, or None until they have reviews."""
     return db.session.query(db.func.avg(Review.rating)).filter_by(reviewee_id=user_id).scalar()
+
+
+def average_ratings(user_ids):
+    """Return {user_id: average rating} for many users in one query."""
+    user_ids = set(user_ids)
+    if not user_ids:
+        return {}
+    rows = (
+        db.session.query(Review.reviewee_id, db.func.avg(Review.rating))
+        .filter(Review.reviewee_id.in_(user_ids))
+        .group_by(Review.reviewee_id)
+        .all()
+    )
+    return {user_id: rating for user_id, rating in rows}
+
+
+def client_ip():
+    """Best-effort client address for rate limiting."""
+    return request.remote_addr or "unknown"
+
+
+def is_valid_upi_id(upi_id):
+    """Return True for a plausible UPI VPA such as name@okbank."""
+    return bool(UPI_ID_PATTERN.match(upi_id))
 
 
 def generate_otp(exclude=None):
@@ -165,7 +272,7 @@ def worker_reliability(worker_id):
     return {
         "count": completed_shifts,
         "pct": pct,
-        "label": f"✓ {completed_shifts} {unit} • {pct}% On-Time",
+        "label": f"✓ {completed_shifts} {unit} • {pct}% Show-Up",
         "is_new": False,
     }
 
@@ -190,9 +297,12 @@ def build_upi_link(worker, amount, payment_type):
     upi_id = profile.upi_id if profile and profile.upi_id else None
     if not upi_id:
         return None
+    if not is_valid_upi_id(upi_id):
+        return None
+    payee = quote(upi_id, safe="@.-_")
     worker_name = quote(worker.name)
     note = quote(f"WorkTap {payment_type} payment")
-    return f"upi://pay?pa={upi_id}&pn={worker_name}&am={amount}&cu=INR&tn={note}"
+    return f"upi://pay?pa={payee}&pn={worker_name}&am={int(amount)}&cu=INR&tn={note}"
 
 
 def allowed_id_file(filename):
@@ -251,6 +361,7 @@ def haversine_km(latitude_one, longitude_one, latitude_two, longitude_two):
 def group_jobs_by_distance(worker_profile, open_jobs):
     """Sort open jobs by distance and split them into dashboard groups."""
     jobs_with_distance = []
+    owner_ratings = average_ratings(job.owner_id for job in open_jobs)
     for job in open_jobs:
         distance = None
         if (
@@ -265,7 +376,7 @@ def group_jobs_by_distance(worker_profile, open_jobs):
                 worker_profile.latitude, worker_profile.longitude, job.latitude, job.longitude
             )
         jobs_with_distance.append(
-            {"job": job, "distance": distance, "owner_rating": average_rating(job.owner_id)}
+            {"job": job, "distance": distance, "owner_rating": owner_ratings.get(job.owner_id)}
         )
     jobs_with_distance.sort(
         key=lambda item: (
@@ -306,13 +417,13 @@ def login_required(view):
 
 
 def admin_required(view):
-    """Restrict a route to emails listed in ADMIN_EMAILS."""
+    """Restrict a route to accounts flagged as admins (see `flask make-admin`)."""
 
     @wraps(view)
     @login_required
     def wrapped_view(*args, **kwargs):
         user = current_user()
-        if not user or user.email not in ADMIN_EMAILS:
+        if not user or not user.is_admin:
             flash("You do not have access to that page.")
             return redirect(url_for("choose_role"))
         return view(*args, **kwargs)
@@ -347,14 +458,27 @@ def signup():
     if request.method == "GET":
         return render_template("signup.html")
 
+    if signup_limiter.is_blocked(client_ip()):
+        flash("Too many sign-up attempts from this network. Please try again later.")
+        return redirect(url_for("signup"))
+    signup_limiter.hit(client_ip())
+
     name = request.form.get("name", "").strip()
     email = request.form.get("email", "").strip().lower()
     password = request.form.get("password", "")
     if not name or not email or not password:
         flash("Please complete every field.")
         return redirect(url_for("signup"))
+    if len(name) > 120 or len(email) > 255 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        flash("Please enter your name and a valid email address.")
+        return redirect(url_for("signup"))
+    if len(password) < MIN_PASSWORD_LENGTH:
+        flash(f"Use a password of at least {MIN_PASSWORD_LENGTH} characters.")
+        return redirect(url_for("signup"))
     if User.query.filter_by(email=email).first():
-        flash("That email address is already registered. Please log in instead.")
+        # Same wording whether or not the address exists elsewhere in the flow,
+        # so the form does not confirm who has an account.
+        flash("We couldn't create an account with those details. If you already have one, please log in.")
         return redirect(url_for("login"))
 
     user = User(name=name, email=email)
@@ -373,17 +497,25 @@ def login():
 
     email = request.form.get("email", "").strip().lower()
     password = request.form.get("password", "")
+    account_key = f"{client_ip()}|{email}"
+    if login_limiter.is_blocked(account_key) or login_ip_limiter.is_blocked(client_ip()):
+        flash("Too many failed login attempts. Please wait 15 minutes and try again.")
+        return redirect(url_for("login"))
     user = User.query.filter_by(email=email).first()
     if user is None or not user.check_password(password):
+        login_limiter.hit(account_key)
+        login_ip_limiter.hit(client_ip())
         flash("Incorrect email or password.")
         return redirect(url_for("login"))
 
+    login_limiter.reset(account_key)
+    session.pop("user_id", None)
     session["user_id"] = user.id
     flash(f"Welcome back, {user.name}!")
     return redirect(url_for("choose_role"))
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     """Remove the login id from the session to log the current user out."""
     session.pop("user_id", None)
@@ -413,6 +545,9 @@ def complete_worker_profile():
     upi_id = request.form.get("upi_id", "").strip()
     if not bio or not skills or not availability:
         flash("Please complete every profile field.")
+        return redirect(url_for("complete_worker_profile"))
+    if upi_id and not is_valid_upi_id(upi_id):
+        flash("Enter a valid UPI ID such as yourname@okbank.")
         return redirect(url_for("complete_worker_profile"))
     try:
         latitude, longitude = optional_coordinates(request.form)
@@ -488,17 +623,18 @@ def complete_owner_profile():
 def worker_dashboard():
     """Show open work, UPI payment status, and earnings from completed jobs."""
     user = current_user()
-    limit = max(JOBS_PAGE_SIZE, request.args.get("limit", JOBS_PAGE_SIZE, type=int))
-    all_open_jobs = Job.query.filter_by(status="open").order_by(Job.created_at.desc()).all()
-    total_open_jobs = len(all_open_jobs)
-    paginated_jobs = all_open_jobs[:limit]
+    requested_limit = request.args.get("limit", JOBS_PAGE_SIZE, type=int) or JOBS_PAGE_SIZE
+    limit = min(JOBS_MAX_LIMIT, max(JOBS_PAGE_SIZE, requested_limit))
+    open_jobs_query = Job.query.filter_by(status="open")
+    total_open_jobs = open_jobs_query.count()
+    paginated_jobs = open_jobs_query.order_by(Job.created_at.desc()).limit(limit).all()
     nearby_jobs, within_fifteen_jobs, other_jobs, _ = group_jobs_by_distance(
         user.worker_profile, paginated_jobs
     )
     remote_jobs = [item for item in other_jobs if item["job"].is_remote]
     other_onsite_jobs = [item for item in other_jobs if not item["job"].is_remote]
-    has_more_jobs = total_open_jobs > limit
-    next_limit = limit + JOBS_PAGE_SIZE
+    has_more_jobs = total_open_jobs > limit and limit < JOBS_MAX_LIMIT
+    next_limit = min(JOBS_MAX_LIMIT, limit + JOBS_PAGE_SIZE)
 
     my_applications = (
         Application.query.filter_by(worker_id=user.id).order_by(Application.applied_at.desc()).all()
@@ -511,9 +647,10 @@ def worker_dashboard():
     )
     # Include any custom categories present on open jobs alongside built-in filter categories
     dynamic_categories = list(JOB_CATEGORIES)
-    for open_job in all_open_jobs:
-        if open_job.category and open_job.category not in dynamic_categories:
-            dynamic_categories.append(open_job.category)
+    open_categories = db.session.query(Job.category).filter_by(status="open").distinct()
+    for (category,) in open_categories:
+        if category and category not in dynamic_categories:
+            dynamic_categories.append(category)
     dashboard_filter_categories = ("All", *dynamic_categories)
 
     # Earnings = completed accepted job pay totals (what jobs owe on paper).
@@ -596,30 +733,24 @@ def owner_dashboard():
     """Show an owner's existing jobs, applications, OTPs, and pending payment links."""
     user = current_user()
     jobs = Job.query.filter_by(owner_id=user.id).order_by(Job.created_at.desc()).all()
-    applicant_ratings = {
-        application.worker_id: average_rating(application.worker_id)
-        for job in jobs
-        for application in job.applications
-    }
-    applicant_reliability = {
-        application.worker_id: worker_reliability(application.worker_id)
-        for job in jobs
-        for application in job.applications
-    }
+    applications = [application for job in jobs for application in job.applications]
+    worker_ids = {application.worker_id for application in applications}
+    applicant_ratings = average_ratings(worker_ids)
+    applicant_reliability = {worker_id: worker_reliability(worker_id) for worker_id in worker_ids}
     pending_payments_by_application = {}
     latest_payments_by_application = {}
-    for job in jobs:
-        for application in job.applications:
-            pending = Payment.query.filter_by(
-                application_id=application.id, status="pending"
-            ).order_by(Payment.created_at.desc()).first()
-            if pending:
-                pending_payments_by_application[application.id] = pending
-            latest = Payment.query.filter_by(
-                application_id=application.id
-            ).order_by(Payment.created_at.desc()).first()
-            if latest:
-                latest_payments_by_application[application.id] = latest
+    application_ids = [application.id for application in applications]
+    if application_ids:
+        # One query for all payments; oldest first so later rows win.
+        payments = (
+            Payment.query.filter(Payment.application_id.in_(application_ids))
+            .order_by(Payment.created_at.asc(), Payment.id.asc())
+            .all()
+        )
+        for payment in payments:
+            latest_payments_by_application[payment.application_id] = payment
+            if payment.status == "pending":
+                pending_payments_by_application[payment.application_id] = payment
     return render_template(
         "dashboard_owner.html",
         user=user,
@@ -714,35 +845,61 @@ def post_job():
     return redirect(url_for("owner_dashboard"))
 
 
+def nominatim_get(path, params):
+    """Call Nominatim with caching and a global 1 request/second throttle.
+
+    Returns (data, error_message). Raw exception text is never sent to clients.
+    """
+    query = "&".join(f"{key}={quote(str(value))}" for key, value in params.items())
+    url = f"https://nominatim.openstreetmap.org/{path}?format=jsonv2&{query}"
+    with _geocode_cache_lock:
+        if url in _geocode_cache:
+            _geocode_cache.move_to_end(url)
+            return _geocode_cache[url], None
+    if geocode_limiter.is_blocked("nominatim"):
+        return None, "Location service is busy. Please try again in a moment."
+    geocode_limiter.hit("nominatim")
+    user_agent = "WorkTap-Marketplace/1.0"
+    if NOMINATIM_CONTACT:
+        user_agent += f" ({NOMINATIM_CONTACT})"
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept-Language": "en"})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception as error:  # network, timeout, HTTP or JSON errors
+        app.logger.warning("Nominatim %s lookup failed: %s", path, error)
+        return None, "Location service is unavailable right now. You can type the address manually."
+    with _geocode_cache_lock:
+        _geocode_cache[url] = data
+        while len(_geocode_cache) > GEOCODE_CACHE_SIZE:
+            _geocode_cache.popitem(last=False)
+    return data, None
+
+
 @app.route("/api/geocode/reverse")
 @login_required
 def geocode_reverse():
     """Reverse-geocode latitude & longitude using OpenStreetMap Nominatim."""
-    lat = request.args.get("lat", "").strip()
-    lon = request.args.get("lon", "").strip()
-    if not lat or not lon:
-        return jsonify({"error": "Missing coordinates"}), 400
     try:
-        float(lat)
-        float(lon)
+        lat = float(request.args.get("lat", "").strip())
+        lon = float(request.args.get("lon", "").strip())
     except ValueError:
         return jsonify({"error": "Invalid coordinates"}), 400
+    if not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        return jsonify({"error": "Invalid coordinates"}), 400
 
-    url = f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={quote(lat)}&lon={quote(lon)}"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "WorkTap-Marketplace/1.0 (contact@worktap.app)"},
-    )
+    # Round to ~11 m so nearby GPS fixes share a cache entry.
+    data, error = nominatim_get("reverse", {"lat": round(lat, 4), "lon": round(lon, 4)})
+    if error:
+        return jsonify({"error": error}), 502
     try:
-        with urllib.request.urlopen(req, timeout=6) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            return jsonify({
-                "address": data.get("display_name", ""),
-                "lat": float(data.get("lat", lat)),
-                "lon": float(data.get("lon", lon)),
-            })
-    except Exception as error:
-        return jsonify({"error": f"Geocoding service unavailable: {str(error)}"}), 502
+        return jsonify({
+            "address": data.get("display_name", ""),
+            "lat": float(data.get("lat", lat)),
+            "lon": float(data.get("lon", lon)),
+        })
+    except (AttributeError, TypeError, ValueError):
+        return jsonify({"error": "No address found for this location."}), 502
 
 
 @app.route("/api/geocode/search")
@@ -752,26 +909,23 @@ def geocode_search():
     q = request.args.get("q", "").strip()
     if not q:
         return jsonify({"error": "Missing query"}), 400
+    if len(q) > 200:
+        return jsonify({"error": "Search text is too long"}), 400
 
-    url = f"https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q={quote(q)}"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "WorkTap-Marketplace/1.0 (contact@worktap.app)"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=6) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            results = [
-                {
-                    "display_name": item.get("display_name", ""),
-                    "lat": float(item["lat"]) if item.get("lat") else None,
-                    "lon": float(item["lon"]) if item.get("lon") else None,
-                }
-                for item in data[:5]
-            ]
-            return jsonify({"results": results})
-    except Exception as error:
-        return jsonify({"error": f"Search service unavailable: {str(error)}"}), 502
+    data, error = nominatim_get("search", {"limit": 5, "q": q.lower()})
+    if error:
+        return jsonify({"error": error}), 502
+    results = []
+    for item in (data or [])[:5]:
+        try:
+            results.append({
+                "display_name": item.get("display_name", ""),
+                "lat": float(item["lat"]) if item.get("lat") else None,
+                "lon": float(item["lon"]) if item.get("lon") else None,
+            })
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return jsonify({"results": results})
 
 
 @app.route("/applications/<int:application_id>/<action>", methods=["POST"])
@@ -787,13 +941,26 @@ def review_application(application_id, action):
     elif action == "accept" and (job.status != "open" or job.slots_filled >= job.slots_needed):
         flash("This job is filled and cannot accept more applicants.")
     else:
+        if action == "accept":
+            # Claim a slot atomically so two simultaneous accepts cannot overfill the job.
+            claimed = db.session.execute(
+                update(Job)
+                .where(Job.id == job.id, Job.status == "open", Job.slots_filled < Job.slots_needed)
+                .values(slots_filled=Job.slots_filled + 1)
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            if not claimed:
+                db.session.rollback()
+                flash("This job is filled and cannot accept more applicants.")
+                return redirect(url_for("owner_dashboard"))
+            db.session.refresh(job)
         application.status = "accepted" if action == "accept" else "rejected"
         if action == "accept":
             application.start_otp = generate_otp()
             application.end_otp = generate_otp(exclude=application.start_otp)
             application.shift_stage = "hired"
-            job.slots_filled += 1
-            if job.slots_filled == job.slots_needed:
+            application.otp_failed_attempts = 0
+            if job.slots_filled >= job.slots_needed:
                 job.status = "filled"
             db.session.add(
                 Payment(
@@ -824,12 +991,29 @@ def verify_shift_otp(application_id):
     otp_type = request.form.get("otp_type", "").strip().lower()
     submitted_otp = request.form.get("otp", "").strip()
 
+    if application.job.status in ("completed", "cancelled"):
+        flash("This job is closed, so OTP check-in is no longer available.")
+        return redirect(url_for("worker_dashboard"))
+    if (application.otp_failed_attempts or 0) >= MAX_OTP_ATTEMPTS:
+        flash("OTP check-in is locked after too many wrong codes. Ask the owner to issue new codes.")
+        return redirect(url_for("worker_dashboard"))
+
+    def record_wrong_code(label):
+        application.otp_failed_attempts = (application.otp_failed_attempts or 0) + 1
+        db.session.commit()
+        remaining = MAX_OTP_ATTEMPTS - application.otp_failed_attempts
+        if remaining <= 0:
+            flash(f"Incorrect {label} OTP. Check-in is now locked; ask the owner to issue new codes.")
+        else:
+            flash(f"Incorrect {label} OTP. Please ask the owner for the 4-digit {label} OTP. {remaining} attempt(s) left.")
+
     if otp_type == "start":
         if application.shift_stage != "hired":
             flash("You have already checked in for this shift.")
-        elif not application.start_otp or submitted_otp != application.start_otp:
-            flash("Incorrect Start OTP. Please ask the owner for the 4-digit Start OTP.")
+        elif not application.start_otp or not secrets.compare_digest(submitted_otp, application.start_otp):
+            record_wrong_code("Start")
         else:
+            application.otp_failed_attempts = 0
             application.shift_stage = "checked_in"
             db.session.commit()
             flash("Checked in! Start OTP verified.")
@@ -838,9 +1022,10 @@ def verify_shift_otp(application_id):
             flash("Please verify your Start OTP first before entering the End OTP.")
         elif application.shift_stage == "completed":
             flash("Your attendance is already verified for this shift.")
-        elif not application.end_otp or submitted_otp != application.end_otp:
-            flash("Incorrect End OTP. Please ask the owner for the 4-digit End OTP.")
+        elif not application.end_otp or not secrets.compare_digest(submitted_otp, application.end_otp):
+            record_wrong_code("End")
         else:
+            application.otp_failed_attempts = 0
             application.shift_stage = "completed"
             db.session.commit()
             flash("Attendance verified! The owner can now complete the shift and release your remaining UPI payment.")
@@ -848,6 +1033,64 @@ def verify_shift_otp(application_id):
         flash("Invalid OTP verification request.")
 
     return redirect(url_for("worker_dashboard"))
+
+
+@app.route("/applications/<int:application_id>/reset-otp", methods=["POST"])
+@login_required
+def reset_shift_otp(application_id):
+    """Let the owner issue fresh OTPs (e.g. after a lockout or a leaked code)."""
+    application = db.get_or_404(Application, application_id)
+    if application.job.owner_id != current_user().id:
+        flash("You can only manage codes for your own jobs.")
+    elif application.status != "accepted" or application.shift_stage == "completed":
+        flash("Codes can only be reissued for hired workers who have not finished.")
+    else:
+        if application.shift_stage == "hired":
+            application.start_otp = generate_otp()
+        application.end_otp = generate_otp(exclude=application.start_otp)
+        application.otp_failed_attempts = 0
+        db.session.commit()
+        flash(f"New check-in codes issued for {application.worker.name}.")
+    return redirect(url_for("owner_dashboard"))
+
+
+@app.route("/applications/<int:application_id>/withdraw", methods=["POST"])
+@login_required
+def withdraw_application(application_id):
+    """Let a worker withdraw an application the owner has not acted on yet."""
+    application = db.get_or_404(Application, application_id)
+    if application.worker_id != current_user().id:
+        flash("You can only withdraw your own applications.")
+    elif application.status != "pending":
+        flash("Only pending applications can be withdrawn. Contact the owner if plans changed.")
+    else:
+        application.status = "withdrawn"
+        db.session.commit()
+        flash("Application withdrawn.")
+    return redirect(url_for("worker_dashboard"))
+
+
+@app.route("/jobs/<int:job_id>/cancel", methods=["POST"])
+@login_required
+def cancel_job(job_id):
+    """Let an owner cancel a job before any money has been reported as sent."""
+    job = db.get_or_404(Job, job_id)
+    if job.owner_id != current_user().id:
+        flash("You can only cancel jobs that you posted.")
+    elif job.status in ("completed", "cancelled"):
+        flash("This job is already closed.")
+    elif any(payment.status != "pending" for payment in job.payments):
+        flash("A payment for this job was already sent, so it can't be cancelled here. Complete it instead.")
+    else:
+        job.status = "cancelled"
+        for application in job.applications:
+            if application.status in ("pending", "accepted"):
+                application.status = "cancelled"
+        for payment in list(job.payments):
+            db.session.delete(payment)
+        db.session.commit()
+        flash("Job cancelled. Applicants will see it as cancelled.")
+    return redirect(url_for("owner_dashboard"))
 
 
 @app.route("/jobs/<int:job_id>/complete", methods=["POST"])
@@ -861,14 +1104,12 @@ def complete_job(job_id):
     )
     if job.owner_id != current_user().id:
         flash("You can only complete jobs that you posted.")
-    elif job.status == "completed":
-        flash("This job is already completed.")
-    elif job.status == "filled":
-        pass  # always allow completing a filled job
-    elif job.slots_filled > 0 and (job.date_needed <= date.today() or all_attendance_verified):
-        pass  # allow completing a partially-filled job once scheduled date passed or attendance verified
+    elif job.status in ("completed", "cancelled"):
+        flash("This job is already closed.")
+    elif accepted_apps and (job.date_needed <= date.today() or all_attendance_verified):
+        pass  # work day has arrived, or every hired worker verified attendance with OTPs
     else:
-        flash("This job cannot be completed yet. It must be fully filled, attendance-verified, or partially filled with the scheduled date passed.")
+        flash("This job can be completed once its work date arrives or every hired worker has verified attendance.")
         return redirect(url_for("owner_dashboard"))
     if job.status != "completed":
         job.status = "completed"
@@ -986,6 +1227,12 @@ def review_verification(profile_id, action):
         flash(f"{profile.user.name} is now verified.")
     elif action == "reject":
         profile.verification_status = "unverified"
+        # Don't keep sensitive ID documents that were rejected.
+        if profile.id_document_filename:
+            document_path = os.path.join(app.config["UPLOAD_FOLDER"], secure_filename(profile.id_document_filename))
+            if os.path.isfile(document_path):
+                os.remove(document_path)
+            profile.id_document_filename = None
         db.session.commit()
         flash(f"{profile.user.name}'s verification was rejected.")
     else:
@@ -1045,4 +1292,8 @@ def leave_review(job_id):
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    # Debug mode exposes an interactive code console, so it is opt-in only.
+    app.run(
+        debug=os.environ.get("FLASK_DEBUG", "").lower() in ("1", "true", "yes"),
+        port=int(os.environ.get("PORT", "5000")),
+    )
