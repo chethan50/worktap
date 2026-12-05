@@ -4,6 +4,7 @@ Backends are chosen with environment variables so the app runs locally with no
 accounts, and switches to a real provider in production:
 
     SMS_BACKEND=console | twilio | msg91      (default: console)
+    WHATSAPP_BACKEND=console | twilio         (default: console)
     EMAIL_BACKEND=console | smtp              (default: console)
 
 The console backends never send anything: they log the message and keep it in
@@ -36,6 +37,10 @@ def sms_backend():
     return os.environ.get("SMS_BACKEND", "console").strip().lower() or "console"
 
 
+def whatsapp_backend():
+    return os.environ.get("WHATSAPP_BACKEND", "console").strip().lower() or "console"
+
+
 def email_backend():
     return os.environ.get("EMAIL_BACKEND", "console").strip().lower() or "console"
 
@@ -66,19 +71,12 @@ def send_sms(to, body, otp=None):
         logger.warning("[console SMS] to %s: %s", to, body)
         return
     if backend == "twilio":
-        sid = os.environ["TWILIO_ACCOUNT_SID"]
-        token = os.environ["TWILIO_AUTH_TOKEN"]
         fields = {"To": to, "Body": body}
         if os.environ.get("TWILIO_MESSAGING_SERVICE_SID"):
             fields["MessagingServiceSid"] = os.environ["TWILIO_MESSAGING_SERVICE_SID"]
         else:
             fields["From"] = os.environ["TWILIO_FROM_NUMBER"]
-        auth = base64.b64encode(f"{sid}:{token}".encode()).decode()
-        _post(
-            f"https://api.twilio.com/2010-04-01/Accounts/{urllib.parse.quote(sid)}/Messages.json",
-            urllib.parse.urlencode(fields).encode(),
-            {"Authorization": f"Basic {auth}", "Content-Type": "application/x-www-form-urlencoded"},
-        )
+        _twilio_message(fields)
         return
     if backend == "msg91":
         # India: OTP SMS must use a DLT-approved template; MSG91 fills ##OTP## itself.
@@ -98,6 +96,39 @@ def send_sms(to, body, otp=None):
             raise DeliveryError(f"MSG91 rejected the message: {result.get('message', 'unknown error')}")
         return
     raise DeliveryError(f"Unknown SMS_BACKEND '{backend}'.")
+
+
+def _twilio_message(fields):
+    sid = os.environ["TWILIO_ACCOUNT_SID"]
+    token = os.environ["TWILIO_AUTH_TOKEN"]
+    auth = base64.b64encode(f"{sid}:{token}".encode()).decode()
+    _post(
+        f"https://api.twilio.com/2010-04-01/Accounts/{urllib.parse.quote(sid)}/Messages.json",
+        urllib.parse.urlencode(fields).encode(),
+        {"Authorization": f"Basic {auth}", "Content-Type": "application/x-www-form-urlencoded"},
+    )
+
+
+def send_whatsapp(to, body):
+    """Send a WhatsApp message to an E.164 number.
+
+    Note: WhatsApp only allows free-form business messages within 24 hours of the
+    user's last message; outside that window Meta requires pre-approved templates
+    (configure them as Twilio Content templates in production).
+    """
+    backend = whatsapp_backend()
+    if backend == "console":
+        _record("whatsapp", to, body)
+        logger.warning("[console WhatsApp] to %s: %s", to, body)
+        return
+    if backend == "twilio":
+        _twilio_message({
+            "To": f"whatsapp:{to}",
+            "From": f"whatsapp:{os.environ['TWILIO_WHATSAPP_FROM']}",
+            "Body": body,
+        })
+        return
+    raise DeliveryError(f"Unknown WHATSAPP_BACKEND '{backend}'.")
 
 
 def email_is_configured():

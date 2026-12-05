@@ -77,6 +77,12 @@
           <span class="hidden md:inline">Admin</span>
         </a>
         {% endif %}
+        <a class="relative inline-flex items-center rounded-lg p-2 text-slate-600 transition hover:bg-slate-100 hover:text-brand-600" href="{{ url_for('notification_center') }}" title="Notifications" aria-label="Notifications{% if unread_notifications %}, {{ unread_notifications }} unread{% endif %}">
+          <i data-lucide="bell" class="h-5 w-5"></i>
+          {% if unread_notifications %}
+          <span class="absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-rose-600 px-1 text-[10px] font-extrabold leading-none text-white ring-2 ring-white" data-unread-count>{{ unread_notifications if unread_notifications < 100 else '99+' }}</span>
+          {% endif %}
+        </a>
         <a
           class="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 sm:px-3 sm:text-sm"
           href="{{ url_for('complete_owner_profile' if in_owner_mode else ('complete_worker_profile' if in_worker_mode else 'choose_role')) }}"

@@ -35,6 +35,10 @@ class User(db.Model):
     email_verified = db.Column(db.Boolean, nullable=False, default=False)
     # Bumped on password reset so every existing login session is signed out.
     session_version = db.Column(db.Integer, nullable=False, default=0)
+    # Notification channel preferences. In-app notifications are always on.
+    notify_sms = db.Column(db.Boolean, nullable=False, default=True)
+    notify_whatsapp = db.Column(db.Boolean, nullable=False, default=False)
+    notify_email = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     # These relationships make user.owner_profile and user.worker_profile easy
@@ -151,6 +155,8 @@ class Application(db.Model):
     shift_stage = db.Column(db.String(20), nullable=False, default="hired")
     # Wrong OTP guesses; check-in locks at MAX_OTP_ATTEMPTS until the owner issues new codes.
     otp_failed_attempts = db.Column(db.Integer, nullable=False, default=0)
+    # Set once the "your shift starts soon" reminder has gone out.
+    reminder_sent_at = db.Column(db.DateTime, nullable=True)
     applied_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     job = db.relationship("Job", back_populates="applications")
@@ -220,3 +226,41 @@ class VerificationCode(db.Model):
     created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     user = db.relationship("User", backref=db.backref("verification_codes", lazy=True, cascade="all, delete-orphan"))
+
+
+class Notification(db.Model):
+    """An in-app notification; external copies are queued as NotificationDelivery rows."""
+
+    __tablename__ = "notifications"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    kind = db.Column(db.String(40), nullable=False)
+    title = db.Column(db.String(150), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    link = db.Column(db.String(255), nullable=True)  # app-relative path, e.g. /dashboard/worker
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False, index=True)
+    read_at = db.Column(db.DateTime, nullable=True)
+
+    user = db.relationship("User", backref=db.backref("notifications", lazy=True, cascade="all, delete-orphan"))
+    deliveries = db.relationship("NotificationDelivery", back_populates="notification", cascade="all, delete-orphan")
+
+
+class NotificationDelivery(db.Model):
+    """One attempt-tracked copy of a notification over SMS, WhatsApp or email."""
+
+    __tablename__ = "notification_deliveries"
+
+    id = db.Column(db.Integer, primary_key=True)
+    notification_id = db.Column(db.Integer, db.ForeignKey("notifications.id"), nullable=False, index=True)
+    channel = db.Column(db.String(10), nullable=False)  # sms, whatsapp, email
+    destination = db.Column(db.String(255), nullable=False)
+    # pending -> sending -> sent | failed (after retries)
+    status = db.Column(db.String(10), nullable=False, default="pending", index=True)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    last_error = db.Column(db.String(255), nullable=True)
+    next_attempt_at = db.Column(db.DateTime, default=utc_now, nullable=False)
+    sent_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
+
+    notification = db.relationship("Notification", back_populates="deliveries")

@@ -24,8 +24,12 @@ import segno
 from sqlalchemy import text, update
 from werkzeug.utils import secure_filename
 
+import alerts
 import notifications
-from models import Application, Job, OwnerProfile, Payment, Review, User, VerificationCode, WorkerProfile, db, utc_now
+from alerts import notify
+from models import (
+    Application, Job, Notification, OwnerProfile, Payment, Review, User, VerificationCode, WorkerProfile, db, utc_now,
+)
 
 load_dotenv()
 
@@ -148,6 +152,9 @@ with app.app_context():
                 "phone_verified": "BOOLEAN NOT NULL DEFAULT 0",
                 "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
                 "session_version": "INTEGER NOT NULL DEFAULT 0",
+                "notify_sms": "BOOLEAN NOT NULL DEFAULT 1",
+                "notify_whatsapp": "BOOLEAN NOT NULL DEFAULT 0",
+                "notify_email": "BOOLEAN NOT NULL DEFAULT 1",
             },
             "owner_profiles": {
                 "upi_id": "VARCHAR(100)",
@@ -176,6 +183,7 @@ with app.app_context():
                 "end_otp": "VARCHAR(4)",
                 "shift_stage": "VARCHAR(20) NOT NULL DEFAULT 'hired'",
                 "otp_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
+                "reminder_sent_at": "DATETIME",
             },
         }
         for table_name, new_columns in required_columns.items():
@@ -186,6 +194,48 @@ with app.app_context():
         # SQLite can't add a UNIQUE column in place, so enforce it with an index.
         db.session.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone ON users (phone)"))
         db.session.commit()
+
+
+SCHEDULER_INTERVAL_SECONDS = 60
+_scheduler_started = threading.Event()
+
+
+def _scheduler_loop():
+    while True:
+        try:
+            with app.app_context():
+                alerts.run_scheduled_work()
+        except Exception:  # never let the background thread die
+            app.logger.exception("Notification scheduler tick failed")
+        time.sleep(SCHEDULER_INTERVAL_SECONDS)
+
+
+@app.before_request
+def start_notification_scheduler():
+    """Run reminders and delivery retries in a background thread of the web process.
+
+    Disable with NOTIFY_SCHEDULER=off when a separate `flask notify-worker` runs.
+    Several processes are safe: reminders and deliveries are claimed atomically.
+    """
+    if _scheduler_started.is_set() or app.testing:
+        return
+    if os.environ.get("NOTIFY_SCHEDULER", "thread").strip().lower() in ("off", "0", "false", "no"):
+        _scheduler_started.set()
+        return
+    _scheduler_started.set()
+    threading.Thread(target=_scheduler_loop, name="worktap-notifications", daemon=True).start()
+
+
+@app.cli.command("notify-worker")
+@click.option("--once", is_flag=True, help="Run a single pass and exit (for cron).")
+def notify_worker_command(once):
+    """Send queued notifications and shift reminders (loops every minute)."""
+    while True:
+        reminders, sent = alerts.run_scheduled_work()
+        click.echo(f"reminders queued: {reminders}, deliveries sent: {sent}")
+        if once:
+            return
+        time.sleep(SCHEDULER_INTERVAL_SECONDS)
 
 
 @app.cli.command("make-admin")
@@ -218,6 +268,7 @@ def shared_template_data():
         "is_admin": bool(user and user.is_admin),
         "max_otp_attempts": MAX_OTP_ATTEMPTS,
         "logged_in_user": user,
+        "unread_notifications": alerts.unread_count(user.id) if user else 0,
         "today": date.today(),
     }
 
@@ -355,7 +406,10 @@ def issue_code(user, purpose, destinations):
     db.session.add(record)
     db.session.commit()
 
-    action = "verify your phone" if purpose == "verify_phone" else "reset your password"
+    action = {
+        "verify_phone": "verify your phone",
+        "verify_email": "verify your email",
+    }.get(purpose, "reset your password")
     body = f"{code} is your WorkTap code to {action}. It expires in 10 minutes. Never share it with anyone."
     delivered = 0
     for channel, address in destinations:
@@ -626,6 +680,14 @@ def admin_required(view):
     return wrapped_view
 
 
+def job_when(job):
+    """Short human description of when a job happens, for alerts."""
+    day = job.date_needed.strftime("%a %d %b")
+    if job.start_time and job.start_time != "Flexible":
+        return f"{day}, {job.start_time}–{job.end_time}"
+    return f"from {day} (flexible hours)"
+
+
 def payment_participants(payment):
     """Return owner and worker users tied to a payment record."""
     owner = payment.job.owner
@@ -803,6 +865,97 @@ def account_phone():
     except notifications.DeliveryError:
         flash("We couldn't send the code just now. Tap “Resend code” in a moment.")
     return redirect(url_for("verify_phone"))
+
+
+def safe_internal_link(link):
+    """Only follow app-relative links (blocks //evil.com and absolute URLs)."""
+    if link and link.startswith("/") and not link.startswith("//") and "\\" not in link:
+        return link
+    return url_for("choose_role")
+
+
+@app.route("/notifications")
+@login_required
+def notification_center():
+    """List the latest alerts; viewing the page marks them as read."""
+    user = current_user()
+    items = (
+        Notification.query.filter_by(user_id=user.id)
+        .order_by(Notification.created_at.desc(), Notification.id.desc())
+        .limit(50)
+        .all()
+    )
+    unread_ids = {item.id for item in items if item.read_at is None}
+    if unread_ids:
+        Notification.query.filter(Notification.user_id == user.id, Notification.read_at.is_(None)).update(
+            {"read_at": utc_now()}, synchronize_session=False
+        )
+        db.session.commit()
+    return render_template("notifications.html", items=items, unread_ids=unread_ids, channels=alerts.user_channels(user))
+
+
+@app.route("/notifications/<int:notification_id>/open")
+@login_required
+def open_notification(notification_id):
+    notification = db.get_or_404(Notification, notification_id)
+    if notification.user_id != current_user().id:
+        abort(404)
+    if notification.read_at is None:
+        notification.read_at = utc_now()
+        db.session.commit()
+    return redirect(safe_internal_link(notification.link))
+
+
+@app.route("/account/notifications", methods=["GET", "POST"])
+@login_required
+def notification_settings():
+    """Choose which channels (SMS, WhatsApp, email) carry alerts."""
+    user = current_user()
+    if request.method == "POST":
+        user.notify_sms = request.form.get("notify_sms") == "on"
+        user.notify_whatsapp = request.form.get("notify_whatsapp") == "on"
+        user.notify_email = request.form.get("notify_email") == "on"
+        db.session.commit()
+        flash("Notification preferences saved.")
+        if user.notify_email and not user.email_verified:
+            flash("Verify your email address to start receiving email alerts.")
+        return redirect(url_for("notification_settings"))
+    return render_template("notification_settings.html", user=user, masked_phone=mask_phone(user.phone))
+
+
+@app.route("/account/email/send-code", methods=["POST"])
+@login_required
+def send_email_code():
+    user = current_user()
+    if user.email_verified:
+        flash("Your email is already verified.")
+        return redirect(url_for("notification_settings"))
+    try:
+        issue_code(user, "verify_email", [("email", user.email)])
+        flash(f"We emailed a 6-digit code to {user.email}.")
+    except CodeThrottled as error:
+        flash(str(error))
+    except notifications.DeliveryError:
+        flash("We couldn't send the email right now. Please try again shortly.")
+    return redirect(url_for("verify_email"))
+
+
+@app.route("/account/email/verify", methods=["GET", "POST"])
+@login_required
+def verify_email():
+    user = current_user()
+    if user.email_verified:
+        return redirect(url_for("notification_settings"))
+    if request.method == "POST":
+        ok, message = check_code(user, "verify_email", request.form.get("code", ""))
+        if ok:
+            user.email_verified = True
+            db.session.commit()
+            flash("Email verified. Email alerts are on.")
+            return redirect(url_for("notification_settings"))
+        flash(message)
+        return redirect(url_for("verify_email"))
+    return render_template("verify_email.html", user=user)
 
 
 @app.route("/forgot-password", methods=["GET", "POST"])
@@ -1076,6 +1229,11 @@ def apply_to_job(job_id):
     else:
         db.session.add(Application(job_id=job.id, worker_id=user.id, pitch=pitch))
         db.session.commit()
+        notify(
+            job.owner, "new_application", f"New applicant for {job.title}",
+            f"{user.name} applied ({job.slots_filled}/{job.slots_needed} slots filled). Review and accept on your dashboard.",
+            link="/dashboard/owner",
+        )
         flash("Application sent! Track its status and check-in OTPs in Your Applications below.")
     return redirect(url_for("worker_dashboard"))
 
@@ -1324,6 +1482,19 @@ def review_application(application_id, action):
                 )
             )
         db.session.commit()
+        if application.status == "accepted":
+            notify(
+                application.worker, "application_accepted", f"You're hired: {job.title}",
+                f"{job_when(job)} at {job.location}. Pay ₹{format_inr(job.pay)}; a 30% advance (₹{format_inr(advance_amount(job.pay))}) "
+                "is coming by UPI. Get your Start OTP from the owner on arrival.",
+                link="/dashboard/worker",
+            )
+        else:
+            notify(
+                application.worker, "application_rejected", f"Update on {job.title}",
+                "The owner chose other applicants this time. New shifts near you are on your dashboard.",
+                link="/dashboard/worker",
+            )
         flash(f"Application {application.status}.")
     return redirect(url_for("owner_dashboard"))
 
@@ -1369,6 +1540,11 @@ def verify_shift_otp(application_id):
             application.otp_failed_attempts = 0
             application.shift_stage = "checked_in"
             db.session.commit()
+            notify(
+                application.job.owner, "worker_checked_in", f"{user.name} checked in",
+                f"{user.name} verified their Start OTP for {application.job.title}.",
+                link="/dashboard/owner",
+            )
             flash("Checked in! Start OTP verified.")
     elif otp_type == "end":
         if application.shift_stage == "hired":
@@ -1381,6 +1557,11 @@ def verify_shift_otp(application_id):
             application.otp_failed_attempts = 0
             application.shift_stage = "completed"
             db.session.commit()
+            notify(
+                application.job.owner, "worker_checked_out", f"{user.name} finished {application.job.title}",
+                "Attendance is verified. Mark the job completed to release the remaining 70% UPI payment.",
+                link="/dashboard/owner",
+            )
             flash("Attendance verified! The owner can now complete the shift and release your remaining UPI payment.")
     else:
         flash("Invalid OTP verification request.")
@@ -1419,6 +1600,11 @@ def withdraw_application(application_id):
     else:
         application.status = "withdrawn"
         db.session.commit()
+        notify(
+            application.job.owner, "application_withdrawn", f"Applicant withdrew from {application.job.title}",
+            f"{application.worker.name} withdrew their application.",
+            link="/dashboard/owner",
+        )
         flash("Application withdrawn.")
     return redirect(url_for("worker_dashboard"))
 
@@ -1436,12 +1622,20 @@ def cancel_job(job_id):
         flash("A payment for this job was already sent, so it can't be cancelled here. Complete it instead.")
     else:
         job.status = "cancelled"
+        affected_workers = []
         for application in job.applications:
             if application.status in ("pending", "accepted"):
                 application.status = "cancelled"
+                affected_workers.append(application.worker)
         for payment in list(job.payments):
             db.session.delete(payment)
         db.session.commit()
+        for worker in affected_workers:
+            notify(
+                worker, "job_cancelled", f"Cancelled: {job.title}",
+                f"The owner cancelled this job ({job_when(job)}). You don't need to go. Find another shift on your dashboard.",
+                link="/dashboard/worker",
+            )
         flash("Job cancelled. Applicants will see it as cancelled.")
     return redirect(url_for("owner_dashboard"))
 
@@ -1487,6 +1681,16 @@ def complete_job(job_id):
                 )
             )
         db.session.commit()
+        for application in job.applications:
+            if application.status != "accepted":
+                continue
+            remaining = Payment.query.filter_by(application_id=application.id, payment_type="remaining").first()
+            amount_text = f" Your remaining ₹{format_inr(remaining.amount)} UPI payment is due from the owner." if remaining else ""
+            notify(
+                application.worker, "job_completed", f"Job completed: {job.title}",
+                f"Thanks for your work!{amount_text} Leave a review for the owner when you can.",
+                link=f"/jobs/{job.id}/review",
+            )
         flash("Job marked as completed.")
     return redirect(url_for("owner_dashboard"))
 
@@ -1534,6 +1738,11 @@ def mark_payment_sent(payment_id):
     else:
         payment.status = "sent"
         db.session.commit()
+        notify(
+            payment.application.worker, "payment_sent", f"₹{format_inr(payment.amount)} sent for {payment.job.title}",
+            f"The owner says they sent your {payment.payment_type} UPI payment. Check your bank app, then confirm receipt.",
+            link=f"/payments/{payment.id}",
+        )
         flash("Payment marked as sent. The worker can now confirm receipt.")
     return redirect(url_for("view_payment", payment_id=payment.id))
 
@@ -1551,6 +1760,11 @@ def confirm_payment_received(payment_id):
     else:
         payment.status = "confirmed"
         db.session.commit()
+        notify(
+            payment.job.owner, "payment_confirmed", f"Payment received: ₹{format_inr(payment.amount)}",
+            f"{user.name} confirmed receiving the {payment.payment_type} payment for {payment.job.title}.",
+            link=f"/payments/{payment.id}",
+        )
         flash("Payment confirmed as received.")
     return redirect(url_for("view_payment", payment_id=payment.id))
 
@@ -1577,6 +1791,11 @@ def review_verification(profile_id, action):
     elif action == "approve":
         profile.verification_status = "verified"
         db.session.commit()
+        notify(
+            profile.user, "id_verified", "Your ID is verified",
+            "Owners now see a ✓ Verified badge on your applications.",
+            link="/dashboard/worker",
+        )
         flash(f"{profile.user.name} is now verified.")
     elif action == "reject":
         profile.verification_status = "unverified"
@@ -1587,6 +1806,11 @@ def review_verification(profile_id, action):
                 os.remove(document_path)
             profile.id_document_filename = None
         db.session.commit()
+        notify(
+            profile.user, "id_rejected", "ID verification not approved",
+            "We couldn't verify the document you uploaded. Please upload a clear photo of a valid government ID.",
+            link="/complete-profile/worker",
+        )
         flash(f"{profile.user.name}'s verification was rejected.")
     else:
         flash("Invalid verification action.")

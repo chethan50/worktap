@@ -901,7 +901,7 @@ def run_phone_and_reset_tests():
         client = app.test_client()
 
         def last_sms(to):
-            messages = [m for m in notifications.OUTBOX if m["channel"] == "sms" and m["to"] == to]
+            messages = [m for m in notifications.OUTBOX if m["channel"] == "sms" and m["to"] == to and m.get("otp")]
             assert messages, f"No SMS sent to {to}"
             return messages[-1]["otp"]
 
@@ -1115,7 +1115,224 @@ def run_phone_and_reset_tests():
     print("ALL PHONE VERIFICATION AND PASSWORD RESET TESTS PASSED SUCCESSFULLY!")
 
 
+def run_notification_tests():
+    """In-app alerts, SMS/WhatsApp/email delivery, preferences, retries and reminders."""
+    from datetime import datetime as dt
+    import alerts
+    import notifications
+    from models import Notification, NotificationDelivery, utc_now
+    from app import login_ip_limiter, login_limiter
+
+    app.config["TESTING"] = True
+    os.environ["APP_BASE_URL"] = "https://worktap.example"
+    with app.app_context():
+        reset_db()
+        login_limiter.events.clear()
+        login_ip_limiter.events.clear()
+        notifications.OUTBOX.clear()
+        client = app.test_client()
+
+        def outbox(channel, to):
+            return [m for m in notifications.OUTBOX if m["channel"] == channel and m["to"] == to and not m.get("otp")]
+
+        def login(email):
+            logout(client)
+            post_with_csrf(client, "/login", data={"email": email, "password": "pass123"}, fetch_path="/login")
+
+        owner = create_user("Neha Owner", "neha@test.com")
+        owner.email_verified = True
+        owner.notify_whatsapp = True
+        worker = create_user("Arjun Worker", "arjun@test.com")
+        db.session.add(OwnerProfile(user_id=owner.id, business_name="Chai Point", business_type="Cafe", address="MG Road"))
+        db.session.add(WorkerProfile(user_id=worker.id, bio="b", skills="s", availability="a", upi_id="arjun@okhdfc"))
+        job = Job(owner_id=owner.id, title="Weekend barista", description="d", category="Food & Kitchen", pay=1000,
+                  slots_needed=1, location="MG Road", date_needed=date.today(), start_time="18:00", end_time="22:00")
+        db.session.add(job)
+        db.session.commit()
+
+        # 1. New application -> owner gets in-app + SMS + WhatsApp + email (all switched on and verified)
+        login("arjun@test.com")
+        post_with_csrf(client, f"/jobs/{job.id}/apply", fetch_path="/dashboard/worker")
+        note = Notification.query.filter_by(user_id=owner.id, kind="new_application").one()
+        assert "Weekend barista" in note.title and "Arjun Worker" in note.body
+        assert {d.channel: d.status for d in note.deliveries} == {"sms": "sent", "whatsapp": "sent", "email": "sent"}
+        sms = outbox("sms", owner.phone)[-1]["body"]
+        assert sms.startswith("WorkTap: New applicant") and "https://worktap.example/dashboard/owner" in sms
+        assert outbox("whatsapp", owner.phone) and outbox("email", "neha@test.com")
+
+        # 2. Accept -> worker alerted by SMS only (email unverified, WhatsApp off by default)
+        login("neha@test.com")
+        application = Application.query.filter_by(job_id=job.id, worker_id=worker.id).one()
+        post_with_csrf(client, f"/applications/{application.id}/accept")
+        hired = Notification.query.filter_by(user_id=worker.id, kind="application_accepted").one()
+        assert "You're hired" in hired.title and "₹300" in hired.body
+        assert [d.channel for d in hired.deliveries] == ["sms"]
+        assert not outbox("email", "arjun@test.com") and not outbox("whatsapp", worker.phone)
+
+        # 3. Bell shows unread count; opening the inbox marks everything read
+        login("arjun@test.com")
+        page = client.get("/dashboard/worker").get_data(as_text=True)
+        assert "data-unread-count>1<" in page
+        inbox = client.get("/notifications").get_data(as_text=True)
+        assert "You&#39;re hired: Weekend barista" in inbox or "You're hired: Weekend barista" in inbox
+        assert alerts.unread_count(worker.id) == 0
+        assert "data-unread-count" not in client.get("/dashboard/worker").get_data(as_text=True)
+
+        # Opening a notification follows only internal links, and only your own
+        evil = Notification(user_id=worker.id, kind="x", title="t", body="b", link="//evil.example/phish")
+        db.session.add(evil)
+        db.session.commit()
+        r = client.get(f"/notifications/{evil.id}/open")
+        assert r.status_code == 302 and "evil.example" not in r.headers["Location"]
+        assert client.get(f"/notifications/{note.id}/open").status_code == 404  # owner's notification
+        assert client.get(f"/notifications/{hired.id}/open").headers["Location"].endswith("/dashboard/worker")
+
+        # 4. Check-in / check-out alert the owner
+        db.session.refresh(application)
+        post_with_csrf(client, f"/applications/{application.id}/verify-otp", data={"otp_type": "start", "otp": application.start_otp},
+                       fetch_path="/dashboard/worker")
+        post_with_csrf(client, f"/applications/{application.id}/verify-otp", data={"otp_type": "end", "otp": application.end_otp},
+                       fetch_path="/dashboard/worker")
+        kinds = [n.kind for n in Notification.query.filter_by(user_id=owner.id).all()]
+        assert "worker_checked_in" in kinds and "worker_checked_out" in kinds
+
+        # 5. Email verification, then preferences: worker switches SMS off and email on
+        post_with_csrf(client, "/account/email/send-code", fetch_path="/account/notifications")
+        email_code = re.search(r"\b(\d{6})\b", [m for m in notifications.OUTBOX if m["to"] == "arjun@test.com"][-1]["body"]).group(1)
+        r = post_with_csrf(client, "/account/email/verify", data={"code": email_code}, follow_redirects=True)
+        assert b"Email verified" in r.get_data()
+        assert db.session.get(User, worker.id).email_verified is True
+        settings_html = client.get("/account/notifications").get_data(as_text=True)
+        assert 'name="notify_sms"' in settings_html and "Change number" in settings_html
+        post_with_csrf(client, "/account/notifications", data={"notify_email": "on"})
+        w = db.session.get(User, worker.id)
+        assert (w.notify_sms, w.notify_whatsapp, w.notify_email) == (False, False, True)
+
+        # 6. Payment sent -> worker now alerted by email only; confirmed -> owner alerted
+        login("neha@test.com")
+        advance = Payment.query.filter_by(application_id=application.id, payment_type="advance").one()
+        sms_before = len(outbox("sms", worker.phone))
+        post_with_csrf(client, f"/payments/{advance.id}/mark-sent", fetch_path=f"/payments/{advance.id}")
+        sent_note = Notification.query.filter_by(user_id=worker.id, kind="payment_sent").one()
+        assert [d.channel for d in sent_note.deliveries] == ["email"]
+        assert len(outbox("sms", worker.phone)) == sms_before
+        assert "₹300" in outbox("email", "arjun@test.com")[-1]["subject"]
+        login("arjun@test.com")
+        post_with_csrf(client, f"/payments/{advance.id}/confirm", fetch_path=f"/payments/{advance.id}")
+        assert Notification.query.filter_by(user_id=owner.id, kind="payment_confirmed").count() == 1
+
+        # 7. Completion -> worker told about the remaining payment, linked to the review page
+        login("neha@test.com")
+        post_with_csrf(client, f"/jobs/{job.id}/complete")
+        done = Notification.query.filter_by(user_id=worker.id, kind="job_completed").one()
+        assert "₹700" in done.body and done.link == f"/jobs/{job.id}/review"
+
+        # 8. Cancelling a job alerts pending applicants
+        job2 = Job(owner_id=owner.id, title="Event usher", description="d", category="Event Staff", pay=800, slots_needed=2,
+                   location="Palace Grounds", date_needed=date.today() + timedelta(days=3), start_time="10:00", end_time="18:00")
+        db.session.add(job2)
+        db.session.commit()
+        login("arjun@test.com")
+        post_with_csrf(client, f"/jobs/{job2.id}/apply", fetch_path="/dashboard/worker")
+        login("neha@test.com")
+        post_with_csrf(client, f"/jobs/{job2.id}/cancel")
+        assert Notification.query.filter_by(user_id=worker.id, kind="job_cancelled").count() == 1
+
+        # 9. Failed deliveries retry with backoff, then give up after MAX_DELIVERY_ATTEMPTS
+        def broken(*args, **kwargs):
+            raise notifications.DeliveryError("provider down")
+
+        original_sms = notifications.send_sms
+        notifications.send_sms = broken
+        try:
+            flaky = alerts.notify(owner, "test", "Flaky", "body")
+            delivery = [d for d in flaky.deliveries if d.channel == "sms"][0]
+            db.session.refresh(delivery)
+            assert delivery.status == "pending" and delivery.attempts == 1 and "provider down" in delivery.last_error
+            assert delivery.next_attempt_at > utc_now()
+            assert alerts.dispatch_pending(ids=[delivery.id]) == 0  # not due yet
+            for _ in range(2):
+                delivery.next_attempt_at = utc_now() - timedelta(seconds=1)
+                db.session.commit()
+                alerts.dispatch_pending(ids=[delivery.id])
+                db.session.refresh(delivery)
+            assert delivery.status == "failed" and delivery.attempts == alerts.MAX_DELIVERY_ATTEMPTS
+            flaky2 = alerts.notify(owner, "test", "Flaky again", "body")
+            delivery2 = [d for d in flaky2.deliveries if d.channel == "sms"][0]
+        finally:
+            notifications.send_sms = original_sms
+        delivery2.next_attempt_at = utc_now() - timedelta(seconds=1)
+        db.session.commit()
+        assert alerts.dispatch_pending(ids=[delivery2.id]) == 1
+        db.session.refresh(delivery2)
+        assert delivery2.status == "sent" and delivery2.last_error is None
+
+        # 10. Queue mode: nothing is sent in the request; the worker command sends it
+        os.environ["NOTIFY_DELIVERY"] = "queue"
+        try:
+            queued = alerts.notify(owner, "test", "Queued", "body")
+            assert {d.status for d in queued.deliveries} == {"pending"}
+            result = app.test_cli_runner().invoke(args=["notify-worker", "--once"])
+            assert result.exit_code == 0, result.output
+            assert {db.session.get(NotificationDelivery, d.id).status for d in queued.deliveries} == {"sent"}
+        finally:
+            os.environ.pop("NOTIFY_DELIVERY", None)
+
+        # 11. Shift reminders: ~2 hours before start, once only; flexible tasks at 09:00 on the day
+        reminder_worker = create_user("Ravi Reminder", "ravi@test.com")
+        db.session.add(WorkerProfile(user_id=reminder_worker.id, bio="b", skills="s", availability="a"))
+        tomorrow = date.today() + timedelta(days=1)
+        shift = Job(owner_id=owner.id, title="Morning stock count", description="d", category="Retail", pay=600, slots_needed=1,
+                    location="Forum Mall", date_needed=tomorrow, start_time="10:30", end_time="14:00", status="filled")
+        task = Job(owner_id=owner.id, title="Flyer design", description="d", category="Design & Creative", job_mode="task",
+                   pay=1500, slots_needed=1, location="Remote", is_remote=True, date_needed=tomorrow,
+                   start_time="Flexible", end_time="Flexible", status="filled")
+        db.session.add_all([shift, task])
+        db.session.flush()
+        shift_app = Application(job_id=shift.id, worker_id=reminder_worker.id, status="accepted", start_otp="1234", end_otp="5678")
+        task_app = Application(job_id=task.id, worker_id=reminder_worker.id, status="accepted", start_otp="2345", end_otp="6789")
+        db.session.add_all([shift_app, task_app])
+        db.session.commit()
+
+        at = lambda hh, mm, day=tomorrow: dt.combine(day, dt.min.time()).replace(hour=hh, minute=mm)
+        assert alerts.send_due_reminders(at(6, 0)) == 0          # too early for both
+        assert alerts.send_due_reminders(at(7, 15)) == 1         # task: 09:00 minus 2 h window
+        assert alerts.send_due_reminders(at(8, 45)) == 1         # shift: 10:30 minus 2 h window
+        assert alerts.send_due_reminders(at(9, 0)) == 0          # never twice
+        reminders = Notification.query.filter_by(user_id=reminder_worker.id, kind="shift_reminder").all()
+        assert len(reminders) == 2
+        assert any("starts at 10:30" in n.title for n in reminders) and any("starts today" in n.title for n in reminders)
+        assert alerts.send_due_reminders(at(10, 0, day=tomorrow + timedelta(days=1))) == 0
+
+        # Default local offset is IST and malformed values fall back to it
+        os.environ["APP_UTC_OFFSET"] = "+05:30"
+        assert alerts.local_offset() == timedelta(hours=5, minutes=30)
+        os.environ["APP_UTC_OFFSET"] = "nonsense"
+        assert alerts.local_offset() == timedelta(hours=5, minutes=30)
+        os.environ.pop("APP_UTC_OFFSET", None)
+
+        # 12. WhatsApp via Twilio uses the whatsapp: address prefix
+        captured = {}
+        original_post = notifications._post
+        env_backup = dict(os.environ)
+        notifications._post = lambda url, data, headers, timeout=10: captured.update(url=url, data=data) or {}
+        os.environ.update({"WHATSAPP_BACKEND": "twilio", "TWILIO_ACCOUNT_SID": "AC9", "TWILIO_AUTH_TOKEN": "t",
+                           "TWILIO_WHATSAPP_FROM": "+14155238886"})
+        try:
+            notifications.send_whatsapp("+919800000001", "hi")
+        finally:
+            notifications._post = original_post
+            os.environ.clear()
+            os.environ.update(env_backup)
+        assert b"To=whatsapp%3A%2B919800000001" in captured["data"] and b"From=whatsapp%3A%2B14155238886" in captured["data"]
+        logout(client)
+
+    os.environ.pop("APP_BASE_URL", None)
+    print("ALL NOTIFICATION TESTS PASSED SUCCESSFULLY!")
+
+
 if __name__ == "__main__":
     run_tests()
     run_hardening_tests()
     run_phone_and_reset_tests()
+    run_notification_tests()

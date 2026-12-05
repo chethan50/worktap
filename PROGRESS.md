@@ -115,3 +115,12 @@ This living log records meaningful project changes in plain language. Add a date
 - Codes: 6 digits, 10-minute expiry, 5 wrong attempts, 60-second resend cooldown, 5 sends per hour, stored as HMAC hashes, single use. An unverified claim on a number never blocks its real owner, and changing a verified number needs the current password.
 - New `notifications.py` with console (dev), Twilio and MSG91 SMS backends plus SMTP email, using only the standard library.
 - New pages: verify phone, change number, forgot password, reset password. Third test suite (`run_phone_and_reset_tests`) covers all of the above, including a stubbed Twilio request.
+
+## 2026-12-05 — notifications: in-app, SMS, WhatsApp and email
+
+- New in-app inbox with an unread badge on a bell icon; opening the inbox marks alerts read, and links inside alerts only go to pages within WorkTap.
+- 13 events now send alerts: new application, accepted, not selected, withdrawn, checked in, finished, job cancelled, job completed (with remaining payment and review link), payment sent, payment confirmed, ID verified/rejected, and shift reminders 2 hours before start (09:00 local for flexible tasks).
+- Alert settings page: SMS (default on), WhatsApp (default off), email (default on, but only delivered after the new email verification code step). Also links to change the mobile number.
+- `alerts.py` engine: deliveries are queued per channel, claimed atomically (safe with several processes), retried 3 times with 1/5/30-minute backoff, and recovered if a process crashes mid-send. Runs inline by default or as a queue with `flask --app app notify-worker`; a background thread handles reminders and retries every minute.
+- WhatsApp added to `notifications.py` (console and Twilio backends).
+- Fourth test suite (`run_notification_tests`) covers every event, channels and preferences, the inbox, link safety, email verification, retries, queue mode, the worker command, reminder timing and the Twilio WhatsApp request.

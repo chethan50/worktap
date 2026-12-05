@@ -35,6 +35,36 @@ to their verified phone (and email, when SMTP is configured).
 - Codes expire after 10 minutes, allow 5 wrong tries, can be resent once a minute (5 per
   hour), and are stored only as keyed hashes. A password reset signs out every other session.
 
+## Notifications
+
+Every alert appears in the in-app inbox (bell icon). Users choose extra channels at
+**Alert settings** (`/account/notifications`): SMS (on by default), WhatsApp, and email
+(only after the address is verified with a code).
+
+| Event | Who is told |
+|---|---|
+| New application / withdrawal | Owner |
+| Accepted (with time, place and advance amount) / not selected | Worker |
+| Shift reminder 2 hours before start (09:00 for flexible tasks) | Hired worker |
+| Worker checked in / finished | Owner |
+| Job cancelled | Pending and hired workers |
+| Job completed (remaining payment due, review link) | Hired workers |
+| UPI payment marked sent / confirmed | Worker / owner |
+| ID verified or rejected | Worker |
+
+Delivery is retried 3 times with backoff. Reminders and retries run in a background
+thread of the web process every minute. For production, set `NOTIFY_DELIVERY=queue` and
+`NOTIFY_SCHEDULER=off`, and run a separate worker so requests never wait on providers:
+
+```powershell
+flask --app app notify-worker          # loops every minute
+flask --app app notify-worker --once   # single pass, for cron / Task Scheduler
+```
+
+India note: commercial SMS needs DLT-registered templates, and WhatsApp business messages
+outside a 24-hour customer window need Meta-approved templates. Register these with your
+provider before launch.
+
 ## Admin access
 
 Admins review worker ID documents at `/admin/verifications`. Sign up normally, then grant

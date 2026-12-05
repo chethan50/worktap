@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Notifications | WorkTap{% endblock %}
+
+{% block content %}
+{% set icons = {"new_application": "user-plus", "application_accepted": "badge-check", "application_rejected": "circle-x", "worker_checked_in": "log-in", "worker_checked_out": "flag", "application_withdrawn": "undo-2", "job_cancelled": "calendar-x", "job_completed": "check-circle", "payment_sent": "send", "payment_confirmed": "wallet", "id_verified": "shield-check", "id_rejected": "shield-alert", "shift_reminder": "alarm-clock"} %}
+<section class="mx-auto max-w-2xl py-4">
+  <div class="mb-5 flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Inbox</p>
+      <h1 class="font-display text-2xl font-extrabold text-slate-900 sm:text-3xl">Notifications</h1>
+      <p class="mt-1 text-sm text-slate-500">
+        {% if channels %}Also sent by {{ channels|map(attribute=0)|map('replace', 'sms', 'SMS')|map('replace', 'whatsapp', 'WhatsApp')|map('replace', 'email', 'email')|join(', ') }}.{% else %}Only shown here: no SMS, WhatsApp or email alerts are on.{% endif %}
+      </p>
+    </div>
+    <a class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-bold text-slate-700 transition hover:border-brand-300 hover:text-brand-600" href="{{ url_for('notification_settings') }}">
+      <i data-lucide="settings-2" class="h-4 w-4"></i> Alert settings
+    </a>
+  </div>
+
+  <div class="space-y-2.5">
+    {% for item in items %}
+    <a href="{{ url_for('open_notification', notification_id=item.id) }}" class="wt-card flex gap-3.5 p-4 transition hover:border-brand-200 hover:shadow-md {{ 'ring-2 ring-brand-100' if item.id in unread_ids else '' }}">
+      <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl {{ 'bg-brand-100 text-brand-600' if item.id in unread_ids else 'bg-slate-100 text-slate-500' }}">
+        <i data-lucide="{{ icons.get(item.kind, 'bell') }}" class="h-5 w-5"></i>
+      </span>
+      <span class="min-w-0 flex-1">
+        <span class="flex items-start justify-between gap-3">
+          <span class="font-bold text-slate-900">{{ item.title }}</span>
+          {% if item.id in unread_ids %}<span class="mt-1 h-2 w-2 shrink-0 rounded-full bg-brand-600" aria-label="New"></span>{% endif %}
+        </span>
+        <span class="mt-0.5 block text-sm leading-relaxed text-slate-600">{{ item.body }}</span>
+        <span class="mt-1 block text-xs font-medium text-slate-400">{{ item.created_at.strftime('%d %b, %H:%M') }} UTC</span>
+      </span>
+    </a>
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+      <i data-lucide="bell-off" class="mx-auto h-10 w-10 text-slate-300"></i>
+      <h2 class="mt-3 font-display text-lg font-bold text-slate-800">No notifications yet</h2>
+      <p class="mt-1 text-sm text-slate-500">You'll hear about applicants, hiring decisions, payments and shift reminders here.</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>if (typeof lucide !== 'undefined') lucide.createIcons();</script>
+{% endblock %}
