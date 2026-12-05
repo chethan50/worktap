@@ -1,4 +1,4 @@
-{# Reusable UI fragments for TempWork #}
+{# Reusable UI fragments for WorkTap #}
 
 {% macro stars_display(rating, show_value=true) %}
 {% if rating is not none %}
@@ -52,8 +52,58 @@
 {% endif %}
 {% endmacro %}
 
+{% macro job_mode_badge(job) %}
+{% if job.job_mode == 'task' %}
+<span class="mode-badge mode-badge-task">
+  <i data-lucide="layers" class="h-3.5 w-3.5"></i>
+  Multi-Day Task
+</span>
+{% else %}
+<span class="mode-badge mode-badge-shift">
+  <i data-lucide="zap" class="h-3.5 w-3.5"></i>
+  On-Site Shift
+</span>
+{% endif %}
+{% endmacro %}
+
+{% macro urgent_badge(job) %}
+{% if job.is_urgent %}
+<span class="urgent-badge">
+  <span class="urgent-pulse-dot" aria-hidden="true"></span>
+  URGENT • TODAY
+</span>
+{% endif %}
+{% endmacro %}
+
+{% macro remote_badge(job) %}
+{% if job.is_remote %}
+<span class="remote-badge">
+  <i data-lucide="wifi" class="h-3.5 w-3.5"></i>
+  Remote
+</span>
+{% endif %}
+{% endmacro %}
+
+{% macro shift_stage_badge(stage) %}
+{% if stage == 'checked_in' %}
+<span class="stage-badge stage-checked_in">Checked In</span>
+{% elif stage == 'completed' %}
+<span class="stage-badge stage-completed">✓ Attendance Verified</span>
+{% else %}
+<span class="stage-badge stage-hired">Hired · Awaiting Check-In</span>
+{% endif %}
+{% endmacro %}
+
+{% macro reliability_badge(info) %}
+{% if info %}
+<span class="reliability-badge {{ 'reliability-badge-new' if info.is_new else 'reliability-badge-proven' }}">
+  {{ info.label }}
+</span>
+{% endif %}
+{% endmacro %}
+
 {% macro upi_disclaimer() %}
 <p class="text-xs leading-relaxed text-slate-500">
-  TempWork does not process payments. All money moves directly between owner and worker via UPI — we only help coordinate links and track status you report manually.
+  WorkTap does not process payments. All money moves directly between owner and worker via UPI — we only help coordinate links and track status you report manually.
 </p>
 {% endmacro %}

@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}ID Verifications | TempWork Admin{% endblock %}
+{% block title %}ID Verifications | WorkTap Admin{% endblock %}
 
 {% block content %}
 <section>
   <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Admin</p>
-  <h1 class="mt-1 text-3xl font-extrabold text-slate-900">Worker ID verifications</h1>
-  <p class="mt-2 text-slate-600">Review uploaded government ID documents and approve or reject workers.</p>
+  <h1 class="mt-1 font-display text-3xl font-extrabold text-slate-900">Worker ID verifications</h1>
+  <p class="mt-1.5 text-sm text-slate-600">Review uploaded government ID documents and approve or reject workers.</p>
 
-  <div class="mt-8 space-y-6">
+  <div class="mt-7 space-y-6">
     {% for profile in pending_workers %}
-    <article class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div class="border-b border-slate-100 bg-slate-50 px-6 py-4">
-        <h2 class="text-lg font-extrabold text-slate-900">{{ profile.user.name }}</h2>
+    <article class="wt-card overflow-hidden">
+      <div class="border-b border-slate-100 bg-slate-50/80 px-6 py-4">
+        <h2 class="font-display text-lg font-extrabold text-slate-900">{{ profile.user.name }}</h2>
         <p class="text-sm text-slate-500">{{ profile.user.email }} · {{ profile.skills }}</p>
       </div>
       <div class="grid gap-6 p-6 md:grid-cols-2">
@@ -20,7 +20,7 @@
           {% if profile.id_document_filename %}
           {% set ext = profile.id_document_filename.rsplit('.', 1)[-1].lower() %}
           {% if ext == 'pdf' %}
-          <a class="inline-flex items-center gap-2 rounded-lg bg-brand-50 px-4 py-3 text-sm font-bold text-brand-700 ring-1 ring-brand-200" href="{{ url_for('admin_upload', filename=profile.id_document_filename) }}" target="_blank" rel="noopener">
+          <a class="inline-flex items-center gap-2 rounded-xl bg-brand-50 px-4 py-3 text-sm font-bold text-brand-700 ring-1 ring-brand-200" href="{{ url_for('admin_upload', filename=profile.id_document_filename) }}" target="_blank" rel="noopener">
             <i data-lucide="file-text" class="h-4 w-4"></i>
             View PDF document
           </a>
@@ -28,7 +28,7 @@
           <img
             src="{{ url_for('admin_upload', filename=profile.id_document_filename) }}"
             alt="ID document for {{ profile.user.name }}"
-            class="max-h-80 w-full rounded-xl border border-slate-200 object-contain bg-slate-50"
+            class="max-h-80 w-full rounded-xl border border-slate-200 bg-slate-50 object-contain"
           >
           {% endif %}
           {% else %}
@@ -41,13 +41,13 @@
           <div class="mt-2 flex flex-wrap gap-3">
             <form method="post" action="{{ url_for('review_verification', profile_id=profile.id, action='approve') }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-700">
+              <button type="submit" class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-2xs transition hover:bg-emerald-700">
                 <i data-lucide="check" class="h-4 w-4"></i> Approve
               </button>
             </form>
             <form method="post" action="{{ url_for('review_verification', profile_id=profile.id, action='reject') }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-700">
+              <button type="submit" class="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-bold text-rose-700 transition hover:bg-rose-100">
                 <i data-lucide="x" class="h-4 w-4"></i> Reject
               </button>
             </form>

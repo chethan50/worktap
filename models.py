@@ -1,4 +1,4 @@
-"""Database tables used by the TempWork marketplace."""
+"""Database tables used by the WorkTap marketplace."""
 
 from datetime import datetime
 
@@ -46,7 +46,7 @@ class OwnerProfile(db.Model):
     business_name = db.Column(db.String(150), nullable=False)
     business_type = db.Column(db.String(100), nullable=False)
     address = db.Column(db.String(255), nullable=False)
-    # Optional UPI VPA used only to generate payment links — TempWork never holds funds.
+    # Optional UPI VPA used only to generate payment links — WorkTap never holds funds.
     upi_id = db.Column(db.String(100), nullable=True)
     # Saved address for re-use across job postings
     saved_address = db.Column(db.String(255), nullable=True)
@@ -66,7 +66,7 @@ class WorkerProfile(db.Model):
     bio = db.Column(db.Text, nullable=False)
     skills = db.Column(db.Text, nullable=False)
     availability = db.Column(db.Text, nullable=False)
-    # Coordinates are optional: a worker can use TempWork without sharing location.
+    # Coordinates are optional: a worker can use WorkTap without sharing location.
     latitude = db.Column(db.Float, nullable=True)
     longitude = db.Column(db.Float, nullable=True)
     # UPI VPA where this worker receives payment from job owners.
@@ -78,7 +78,7 @@ class WorkerProfile(db.Model):
 
 
 class Job(db.Model):
-    """A temporary shift posted by an owner."""
+    """An on-site daily shift or multi-day micro-gig/task posted by an owner."""
 
     __tablename__ = "jobs"
 
@@ -87,6 +87,10 @@ class Job(db.Model):
     title = db.Column(db.String(150), nullable=False)
     description = db.Column(db.Text, nullable=False)
     category = db.Column(db.String(100), nullable=False)
+    # "shift" = On-Site Daily Shift; "task" = Multi-Day Project / Task
+    job_mode = db.Column(db.String(20), nullable=False, default="shift")
+    is_urgent = db.Column(db.Boolean, nullable=False, default=False)
+    is_remote = db.Column(db.Boolean, nullable=False, default=False)
     # A readable value such as "Half day" or "3 days" from the posting form.
     duration = db.Column(db.String(50), nullable=False, default="Not specified")
     pay = db.Column(db.Integer, nullable=False)
@@ -113,7 +117,7 @@ class Job(db.Model):
 
 
 class Application(db.Model):
-    """A worker's request to fill one slot on a job."""
+    """A worker's request to fill one slot on a shift or task."""
 
     __tablename__ = "applications"
     # One worker should not be able to apply to the same job twice.
@@ -123,6 +127,13 @@ class Application(db.Model):
     job_id = db.Column(db.Integer, db.ForeignKey("jobs.id"), nullable=False)
     worker_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     status = db.Column(db.String(20), nullable=False, default="pending")
+    # Optional short note/pitch when applying (especially useful for multi-day tasks).
+    pitch = db.Column(db.Text, nullable=True)
+    # 4-digit check-in/check-out handshake codes generated when accepted.
+    start_otp = db.Column(db.String(4), nullable=True)
+    end_otp = db.Column(db.String(4), nullable=True)
+    # Shift attendance lifecycle: "hired" -> "checked_in" -> "completed"
+    shift_stage = db.Column(db.String(20), nullable=False, default="hired")
     applied_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
     job = db.relationship("Job", back_populates="applications")
@@ -133,7 +144,7 @@ class Application(db.Model):
 class Payment(db.Model):
     """Tracks direct UPI payment coordination between owner and worker.
 
-    TempWork never holds or transfers money — it only records status that
+    WorkTap never holds or transfers money — it only records status that
     participants report after paying/receiving via UPI.
     """
 

@@ -1,7 +1,8 @@
-"""Routes and application setup for the TempWork marketplace."""
+"""Routes and application setup for the WorkTap marketplace."""
 
 import json
 import os
+import secrets
 import urllib.request
 import uuid
 from math import asin, cos, radians, sin, sqrt
@@ -12,6 +13,7 @@ from urllib.parse import quote
 from dotenv import load_dotenv
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from flask_wtf.csrf import CSRFProtect
+import segno
 from sqlalchemy import text
 from werkzeug.utils import secure_filename
 
@@ -82,6 +84,15 @@ with app.app_context():
                 "latitude": "FLOAT",
                 "longitude": "FLOAT",
                 "duration": "VARCHAR(50) NOT NULL DEFAULT 'Not specified'",
+                "job_mode": "VARCHAR(20) NOT NULL DEFAULT 'shift'",
+                "is_urgent": "BOOLEAN NOT NULL DEFAULT 0",
+                "is_remote": "BOOLEAN NOT NULL DEFAULT 0",
+            },
+            "applications": {
+                "pitch": "TEXT",
+                "start_otp": "VARCHAR(4)",
+                "end_otp": "VARCHAR(4)",
+                "shift_stage": "VARCHAR(20) NOT NULL DEFAULT 'hired'",
             },
         }
         for table_name, new_columns in required_columns.items():
@@ -117,6 +128,48 @@ def average_rating(user_id):
     return db.session.query(db.func.avg(Review.rating)).filter_by(reviewee_id=user_id).scalar()
 
 
+def generate_otp(exclude=None):
+    """Generate a cryptographically random 4-digit OTP string."""
+    while True:
+        code = f"{secrets.randbelow(10000):04d}"
+        if code != exclude:
+            return code
+
+
+def worker_reliability(worker_id):
+    """Calculate a worker's completed/checked-in shift count and reliability badge."""
+    accepted_apps = Application.query.filter_by(worker_id=worker_id, status="accepted").all()
+    completed_shifts = sum(
+        1
+        for application in accepted_apps
+        if application.shift_stage in ("checked_in", "completed")
+        or application.job.status == "completed"
+    )
+    missed_past = sum(
+        1
+        for application in accepted_apps
+        if application.shift_stage == "hired"
+        and application.job.status != "completed"
+        and application.job.date_needed < date.today()
+    )
+    total_evaluated = completed_shifts + missed_past
+    if total_evaluated == 0:
+        return {
+            "count": 0,
+            "pct": None,
+            "label": "New Talent",
+            "is_new": True,
+        }
+    pct = round((completed_shifts / total_evaluated) * 100)
+    unit = "Shift" if completed_shifts == 1 else "Shifts"
+    return {
+        "count": completed_shifts,
+        "pct": pct,
+        "label": f"✓ {completed_shifts} {unit} • {pct}% On-Time",
+        "is_new": False,
+    }
+
+
 def advance_amount(job_pay):
     """Return the 30% advance portion for a job's per-worker pay."""
     return round(job_pay * 0.3)
@@ -138,7 +191,7 @@ def build_upi_link(worker, amount, payment_type):
     if not upi_id:
         return None
     worker_name = quote(worker.name)
-    note = quote(f"TempWork {payment_type} payment")
+    note = quote(f"WorkTap {payment_type} payment")
     return f"upi://pay?pa={upi_id}&pn={worker_name}&am={amount}&cu=INR&tn={note}"
 
 
@@ -201,7 +254,8 @@ def group_jobs_by_distance(worker_profile, open_jobs):
     for job in open_jobs:
         distance = None
         if (
-            worker_profile
+            not job.is_remote
+            and worker_profile
             and worker_profile.latitude is not None
             and worker_profile.longitude is not None
             and job.latitude is not None
@@ -213,7 +267,13 @@ def group_jobs_by_distance(worker_profile, open_jobs):
         jobs_with_distance.append(
             {"job": job, "distance": distance, "owner_rating": average_rating(job.owner_id)}
         )
-    jobs_with_distance.sort(key=lambda item: (item["distance"] is None, item["distance"] or 0))
+    jobs_with_distance.sort(
+        key=lambda item: (
+            item["distance"] is None,
+            item["distance"] or 0,
+            not item["job"].is_urgent,
+        )
+    )
     nearby_jobs = [item for item in jobs_with_distance if item["distance"] is not None and item["distance"] < 5]
     within_fifteen_jobs = [
         item for item in jobs_with_distance if item["distance"] is not None and 5 <= item["distance"] < 15
@@ -403,7 +463,6 @@ def complete_owner_profile():
     business_name = request.form.get("business_name", "").strip()
     business_type = request.form.get("business_type", "").strip()
     address = request.form.get("address", "").strip()
-    upi_id = request.form.get("upi_id", "").strip()
     if not business_name or not business_type or not address:
         flash("Please complete every required profile field.")
         return redirect(url_for("complete_owner_profile"))
@@ -413,14 +472,12 @@ def complete_owner_profile():
             business_name=business_name,
             business_type=business_type,
             address=address,
-            upi_id=upi_id or None,
         )
         db.session.add(profile)
     else:
         profile.business_name = business_name
         profile.business_type = business_type
         profile.address = address
-        profile.upi_id = upi_id or None
     db.session.commit()
     flash("Owner profile saved.")
     return redirect(url_for("owner_dashboard"))
@@ -438,12 +495,26 @@ def worker_dashboard():
     nearby_jobs, within_fifteen_jobs, other_jobs, _ = group_jobs_by_distance(
         user.worker_profile, paginated_jobs
     )
+    remote_jobs = [item for item in other_jobs if item["job"].is_remote]
+    other_onsite_jobs = [item for item in other_jobs if not item["job"].is_remote]
     has_more_jobs = total_open_jobs > limit
     next_limit = limit + JOBS_PAGE_SIZE
 
     my_applications = (
         Application.query.filter_by(worker_id=user.id).order_by(Application.applied_at.desc()).all()
     )
+    applied_job_ids = {application.job_id for application in my_applications}
+    active_applications_count = sum(
+        1
+        for application in my_applications
+        if application.status in ("pending", "accepted") and application.job.status != "completed"
+    )
+    # Include any custom categories present on open jobs alongside built-in filter categories
+    dynamic_categories = list(JOB_CATEGORIES)
+    for open_job in all_open_jobs:
+        if open_job.category and open_job.category not in dynamic_categories:
+            dynamic_categories.append(open_job.category)
+    dashboard_filter_categories = ("All", *dynamic_categories)
 
     # Earnings = completed accepted job pay totals (what jobs owe on paper).
     # Confirmed UPI = payments the worker has manually confirmed receiving.
@@ -479,8 +550,12 @@ def worker_dashboard():
         user=user,
         nearby_jobs=nearby_jobs,
         within_fifteen_jobs=within_fifteen_jobs,
-        other_jobs=other_jobs,
+        remote_jobs=remote_jobs,
+        other_jobs=other_onsite_jobs,
         my_applications=my_applications,
+        applied_job_ids=applied_job_ids,
+        active_applications_count=active_applications_count,
+        dashboard_filter_categories=dashboard_filter_categories,
         total_earnings=total_earnings,
         confirmed_payments_total=confirmed_payments_total,
         pending_payments=pending_payments,
@@ -494,28 +569,31 @@ def worker_dashboard():
 @app.route("/jobs/<int:job_id>/apply", methods=["POST"])
 @login_required
 def apply_to_job(job_id):
-    """Allow a worker to apply once, but never to a filled/non-open job."""
+    """Allow a worker to apply once, with an optional pitch note."""
     user = current_user()
     job = db.get_or_404(Job, job_id)
+    pitch = request.form.get("pitch", "").strip() or None
     if user.id == job.owner_id:
         flash("You cannot apply to your own job.")
-    elif user.worker_profile is None:
+        return redirect(url_for("worker_dashboard"))
+    if user.worker_profile is None:
         flash("Complete your worker profile before applying.")
-    elif job.status != "open":
+        return redirect(url_for("complete_worker_profile"))
+    if job.status != "open":
         flash("This job is no longer accepting applications.")
     elif Application.query.filter_by(job_id=job.id, worker_id=user.id).first():
         flash("You have already applied to this job.")
     else:
-        db.session.add(Application(job_id=job.id, worker_id=user.id))
+        db.session.add(Application(job_id=job.id, worker_id=user.id, pitch=pitch))
         db.session.commit()
-        flash("Application sent.")
+        flash("Application sent! Track its status and check-in OTPs in Your Applications below.")
     return redirect(url_for("worker_dashboard"))
 
 
 @app.route("/dashboard/owner")
 @login_required
 def owner_dashboard():
-    """Show an owner's existing jobs, applications, and pending payment links."""
+    """Show an owner's existing jobs, applications, OTPs, and pending payment links."""
     user = current_user()
     jobs = Job.query.filter_by(owner_id=user.id).order_by(Job.created_at.desc()).all()
     applicant_ratings = {
@@ -523,7 +601,13 @@ def owner_dashboard():
         for job in jobs
         for application in job.applications
     }
+    applicant_reliability = {
+        application.worker_id: worker_reliability(application.worker_id)
+        for job in jobs
+        for application in job.applications
+    }
     pending_payments_by_application = {}
+    latest_payments_by_application = {}
     for job in jobs:
         for application in job.applications:
             pending = Payment.query.filter_by(
@@ -531,19 +615,26 @@ def owner_dashboard():
             ).order_by(Payment.created_at.desc()).first()
             if pending:
                 pending_payments_by_application[application.id] = pending
+            latest = Payment.query.filter_by(
+                application_id=application.id
+            ).order_by(Payment.created_at.desc()).first()
+            if latest:
+                latest_payments_by_application[application.id] = latest
     return render_template(
         "dashboard_owner.html",
         user=user,
         jobs=jobs,
         applicant_ratings=applicant_ratings,
+        applicant_reliability=applicant_reliability,
         pending_payments_by_application=pending_payments_by_application,
+        latest_payments_by_application=latest_payments_by_application,
     )
 
 
 @app.route("/dashboard/owner/post-job", methods=["GET", "POST"])
 @login_required
 def post_job():
-    """Display and process the dedicated job-posting page."""
+    """Display and process the dedicated shift/task posting page."""
     user = current_user()
     if user.owner_profile is None:
         flash("Complete your owner profile before posting a job.")
@@ -552,33 +643,57 @@ def post_job():
         return render_template("post_job.html", owner_profile=user.owner_profile)
 
     try:
+        job_mode = request.form.get("job_mode", "shift").strip() or "shift"
+        if job_mode not in {"shift", "task"}:
+            raise ValueError("Choose either On-Site Daily Shift or Multi-Day Project / Task.")
+
+        is_remote = request.form.get("is_remote") in ("1", "true", "on", "yes")
         latitude, longitude = optional_coordinates(request.form)
+        if is_remote:
+            latitude, longitude = None, None
+
         duration = selected_duration(request.form)
         category = request.form.get("category", "").strip()
         if category == "Other":
             custom_category = request.form.get("custom_category", "").strip()
-            if not custom_category:
-                raise ValueError("Please specify your category.")
-            category = custom_category
-        elif category not in JOB_CATEGORIES:
-            raise ValueError("Choose a valid job category.")
+            category = custom_category or "Other"
+        if not category or len(category) > 100:
+            raise ValueError("Please enter or select a job category.")
 
         location = request.form.get("location", "").strip()
-        if not location:
-            raise ValueError("Location is required.")
+        if is_remote:
+            location = location or "Remote"
+        elif not location:
+            raise ValueError("Location is required for on-site jobs.")
+
+        date_needed = datetime.strptime(request.form["date_needed"], "%Y-%m-%d").date()
+        is_urgent = (date_needed == date.today()) or (
+            request.form.get("is_urgent") in ("1", "true", "on", "yes")
+        )
+
+        start_time = request.form.get("start_time", "").strip()
+        end_time = request.form.get("end_time", "").strip()
+        if job_mode == "task":
+            start_time = start_time or "Flexible"
+            end_time = end_time or "Flexible"
+        elif not start_time or not end_time:
+            raise ValueError("Start and end times are required for shifts.")
 
         job = Job(
             owner_id=user.id,
             title=request.form["title"].strip(),
             description=request.form["description"].strip(),
             category=category,
+            job_mode=job_mode,
+            is_urgent=is_urgent,
+            is_remote=is_remote,
             duration=duration,
             pay=int(request.form["pay"]),
             slots_needed=int(request.form["slots_needed"]),
             location=location,
-            date_needed=datetime.strptime(request.form["date_needed"], "%Y-%m-%d").date(),
-            start_time=request.form["start_time"],
-            end_time=request.form["end_time"],
+            date_needed=date_needed,
+            start_time=start_time,
+            end_time=end_time,
             latitude=latitude,
             longitude=longitude,
         )
@@ -588,7 +703,7 @@ def post_job():
         flash("Provide all job details. Pay must be zero or more and slots must be at least one.")
         return redirect(url_for("post_job"))
 
-    if request.form.get("save_address") in ("yes", "1", "true", "on") and user.owner_profile:
+    if not is_remote and request.form.get("save_address") in ("yes", "1", "true", "on") and user.owner_profile:
         user.owner_profile.saved_address = location
         user.owner_profile.saved_latitude = latitude
         user.owner_profile.saved_longitude = longitude
@@ -616,7 +731,7 @@ def geocode_reverse():
     url = f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={quote(lat)}&lon={quote(lon)}"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "TempWork-Marketplace/1.0 (contact@tempwork.app)"},
+        headers={"User-Agent": "WorkTap-Marketplace/1.0 (contact@worktap.app)"},
     )
     try:
         with urllib.request.urlopen(req, timeout=6) as response:
@@ -641,7 +756,7 @@ def geocode_search():
     url = f"https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q={quote(q)}"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "TempWork-Marketplace/1.0 (contact@tempwork.app)"},
+        headers={"User-Agent": "WorkTap-Marketplace/1.0 (contact@worktap.app)"},
     )
     try:
         with urllib.request.urlopen(req, timeout=6) as response:
@@ -674,6 +789,9 @@ def review_application(application_id, action):
     else:
         application.status = "accepted" if action == "accept" else "rejected"
         if action == "accept":
+            application.start_otp = generate_otp()
+            application.end_otp = generate_otp(exclude=application.start_otp)
+            application.shift_stage = "hired"
             job.slots_filled += 1
             if job.slots_filled == job.slots_needed:
                 job.status = "filled"
@@ -690,21 +808,67 @@ def review_application(application_id, action):
     return redirect(url_for("owner_dashboard"))
 
 
+@app.route("/applications/<int:application_id>/verify-otp", methods=["POST"])
+@login_required
+def verify_shift_otp(application_id):
+    """Verify the 4-digit Start OTP or End OTP for an accepted shift/task."""
+    application = db.get_or_404(Application, application_id)
+    user = current_user()
+    if application.worker_id != user.id:
+        flash("You can only verify OTPs for your own applications.")
+        return redirect(url_for("worker_dashboard"))
+    if application.status != "accepted":
+        flash("OTP check-in is only available for accepted applications.")
+        return redirect(url_for("worker_dashboard"))
+
+    otp_type = request.form.get("otp_type", "").strip().lower()
+    submitted_otp = request.form.get("otp", "").strip()
+
+    if otp_type == "start":
+        if application.shift_stage != "hired":
+            flash("You have already checked in for this shift.")
+        elif not application.start_otp or submitted_otp != application.start_otp:
+            flash("Incorrect Start OTP. Please ask the owner for the 4-digit Start OTP.")
+        else:
+            application.shift_stage = "checked_in"
+            db.session.commit()
+            flash("Checked in! Start OTP verified.")
+    elif otp_type == "end":
+        if application.shift_stage == "hired":
+            flash("Please verify your Start OTP first before entering the End OTP.")
+        elif application.shift_stage == "completed":
+            flash("Your attendance is already verified for this shift.")
+        elif not application.end_otp or submitted_otp != application.end_otp:
+            flash("Incorrect End OTP. Please ask the owner for the 4-digit End OTP.")
+        else:
+            application.shift_stage = "completed"
+            db.session.commit()
+            flash("Attendance verified! The owner can now complete the shift and release your remaining UPI payment.")
+    else:
+        flash("Invalid OTP verification request.")
+
+    return redirect(url_for("worker_dashboard"))
+
+
 @app.route("/jobs/<int:job_id>/complete", methods=["POST"])
 @login_required
 def complete_job(job_id):
-    """Let the posting owner close a fully staffed job as completed."""
+    """Let the posting owner close a staffed or attendance-verified job as completed."""
     job = db.get_or_404(Job, job_id)
+    accepted_apps = [application for application in job.applications if application.status == "accepted"]
+    all_attendance_verified = bool(accepted_apps) and all(
+        application.shift_stage == "completed" for application in accepted_apps
+    )
     if job.owner_id != current_user().id:
         flash("You can only complete jobs that you posted.")
     elif job.status == "completed":
         flash("This job is already completed.")
     elif job.status == "filled":
         pass  # always allow completing a filled job
-    elif job.slots_filled > 0 and job.date_needed <= date.today():
-        pass  # allow completing a partially-filled job after the date has passed
+    elif job.slots_filled > 0 and (job.date_needed <= date.today() or all_attendance_verified):
+        pass  # allow completing a partially-filled job once scheduled date passed or attendance verified
     else:
-        flash("This job cannot be completed yet. It must be fully filled, or partially filled with the scheduled date passed.")
+        flash("This job cannot be completed yet. It must be fully filled, attendance-verified, or partially filled with the scheduled date passed.")
         return redirect(url_for("owner_dashboard"))
     if job.status != "completed":
         job.status = "completed"
@@ -745,6 +909,7 @@ def view_payment(payment_id):
 
     owner, worker = payment_participants(payment)
     upi_link = build_upi_link(worker, payment.amount, payment.payment_type)
+    qr_svg = segno.make(upi_link).svg_inline(scale=5, border=2, dark="#0f172a") if upi_link else None
     worker_has_upi = bool(worker.worker_profile and worker.worker_profile.upi_id)
     is_owner = user.id == owner.id
     is_worker = user.id == worker.id
@@ -755,6 +920,7 @@ def view_payment(payment_id):
         owner=owner,
         worker=worker,
         upi_link=upi_link,
+        qr_svg=qr_svg,
         worker_has_upi=worker_has_upi,
         is_owner=is_owner,
         is_worker=is_worker,

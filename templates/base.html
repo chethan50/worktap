@@ -3,18 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}TempWork{% endblock %}</title>
+  <title>{% block title %}WorkTap{% endblock %}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
       theme: {
         extend: {
-          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            display: ['Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif']
+          },
           colors: {
-            brand: { 50: '#eff6ff', 100: '#dbeafe', 600: '#2164f3', 700: '#1a4fcc', 800: '#153ea3' }
+            brand: {
+              50: '#eff6ff',
+              100: '#dbeafe',
+              200: '#bfdbfe',
+              500: '#3b82f6',
+              600: '#2164f3',
+              700: '#1a4fcc',
+              800: '#153ea3',
+              900: '#102d78'
+            }
           }
         }
       }
@@ -23,42 +35,95 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
   {% block head %}{% endblock %}
 </head>
-<body class="min-h-screen bg-slate-50 font-sans text-slate-800 antialiased">
-  <header class="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm shadow-sm">
-    <nav class="mx-auto flex min-h-[4.25rem] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-      <a class="flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-slate-900 transition hover:text-brand-600" href="{{ url_for('home') }}">
-        <span class="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-brand-600 to-brand-800 text-sm font-black text-white shadow-sm">T</span>
-        <span>TempWork</span>
+<body class="flex min-h-screen flex-col bg-slate-50 font-sans text-slate-800 antialiased selection:bg-brand-100 selection:text-brand-900">
+  {% set ep = request.endpoint or '' %}
+  {% set in_owner_mode = ep in ('owner_dashboard', 'post_job', 'complete_owner_profile') %}
+  {% set in_worker_mode = ep in ('worker_dashboard', 'complete_worker_profile') %}
+
+  <header class="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
+    <nav aria-label="Main navigation" class="mx-auto flex min-h-[4.25rem] max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 lg:flex-nowrap lg:gap-4 lg:px-8">
+      <a class="flex shrink-0 items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-slate-900 transition hover:text-brand-600" href="{{ url_for('home') }}">
+        <span class="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-brand-600 to-brand-800 font-display text-sm font-extrabold text-white shadow-sm ring-1 ring-brand-700/20">W</span>
+        <span>WorkTap</span>
       </a>
-      <div class="flex items-center gap-2 sm:gap-4 text-sm font-semibold">
-        {% if logged_in_user %}
-        {% if is_admin %}<a class="rounded-lg px-3 py-2 text-slate-600 transition hover:bg-slate-100 hover:text-brand-600" href="{{ url_for('admin_verifications') }}">Admin</a>{% endif %}
-        <a class="rounded-lg px-3 py-2 text-slate-600 transition hover:bg-slate-100 hover:text-brand-600" href="{{ url_for('choose_role') }}">Dashboard</a>
-        <a class="rounded-lg px-3 py-2 text-rose-600 transition hover:bg-rose-50 hover:text-rose-700" href="{{ url_for('logout') }}">Log out</a>
-        {% else %}
-        <a class="rounded-lg px-3 py-2 text-slate-600 transition hover:bg-slate-100 hover:text-brand-600" href="{{ url_for('login') }}">Log in</a>
-        <a class="rounded-lg bg-brand-600 px-4 py-2.5 text-white shadow-sm transition hover:bg-brand-700 hover:shadow-md" href="{{ url_for('signup') }}">Sign up free</a>
-        {% endif %}
+
+      {% if logged_in_user %}
+      <!-- 1-Click Mode Switcher Pill (stacks cleanly below on <lg so zero overlap occurs at 375px–1023px) -->
+      <div class="order-3 flex w-full items-center justify-center pt-1.5 lg:order-2 lg:w-auto lg:pt-0">
+        <div role="group" aria-label="Workspace mode switcher" class="inline-flex w-full max-w-sm items-center rounded-full bg-slate-100 p-1 ring-1 ring-slate-200/90 lg:w-auto lg:max-w-none">
+          <a
+            href="{{ url_for('worker_dashboard') }}"
+            class="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-bold transition lg:flex-none lg:text-sm {{ 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/80' if in_worker_mode else 'text-slate-600 hover:text-slate-900' }}"
+            {% if in_worker_mode %}aria-current="page"{% endif %}
+          >
+            <i data-lucide="hard-hat" class="h-3.5 w-3.5 shrink-0 {{ 'text-brand-600' if in_worker_mode else 'text-slate-400' }}"></i>
+            <span>Worker Mode</span>
+          </a>
+          <a
+            href="{{ url_for('owner_dashboard') }}"
+            class="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-bold transition lg:flex-none lg:text-sm {{ 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/80' if in_owner_mode else 'text-slate-600 hover:text-slate-900' }}"
+            {% if in_owner_mode %}aria-current="page"{% endif %}
+          >
+            <i data-lucide="building-2" class="h-3.5 w-3.5 shrink-0 {{ 'text-brand-600' if in_owner_mode else 'text-slate-400' }}"></i>
+            <span>Hirer Mode</span>
+          </a>
+        </div>
       </div>
+
+      <div class="order-2 flex shrink-0 items-center gap-1.5 text-sm font-semibold lg:order-3 lg:gap-2">
+        {% if is_admin %}
+        <a class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-100 hover:text-brand-600 sm:text-sm" href="{{ url_for('admin_verifications') }}">
+          <i data-lucide="shield-check" class="h-4 w-4 shrink-0"></i>
+          <span class="hidden md:inline">Admin</span>
+        </a>
+        {% endif %}
+        <a
+          class="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 sm:px-3 sm:text-sm"
+          href="{{ url_for('complete_owner_profile' if in_owner_mode else ('complete_worker_profile' if in_worker_mode else 'choose_role')) }}"
+          title="Account &amp; Profile"
+        >
+          <span class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-brand-100 text-xs font-extrabold text-brand-700">{{ logged_in_user.name[0]|upper }}</span>
+          <span class="hidden sm:inline">{{ 'Business Profile' if in_owner_mode else ('Worker Profile' if in_worker_mode else 'Account') }}</span>
+        </a>
+        <a class="inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-bold text-rose-600 transition hover:bg-rose-50 hover:text-rose-700 sm:px-3 sm:text-sm" href="{{ url_for('logout') }}">
+          <i data-lucide="log-out" class="h-4 w-4 shrink-0"></i>
+          <span class="hidden sm:inline">Log out</span>
+        </a>
+      </div>
+      {% else %}
+      <div class="flex items-center gap-2 text-sm font-semibold sm:gap-3">
+        <a class="rounded-lg px-3 py-2 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900" href="{{ url_for('login') }}">Log in</a>
+        <a class="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2.5 text-white shadow-sm transition hover:bg-brand-700 hover:shadow" href="{{ url_for('signup') }}">
+          <span>Sign up free</span>
+        </a>
+      </div>
+      {% endif %}
     </nav>
   </header>
 
-  <main class="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8 lg:py-12">
+  <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-9 lg:px-8 lg:py-10">
     {% with messages = get_flashed_messages() %}
-      {% for message in messages %}
-      <div class="flash-banner" role="status">
-        <svg class="mt-0.5 h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
-        {{ message }}
+      {% if messages %}
+      <div class="mb-6 space-y-2.5" aria-live="polite">
+        {% for message in messages %}
+        <div class="flash-banner" role="status">
+          <i data-lucide="info" class="mt-0.5 h-4 w-4 shrink-0 text-brand-600"></i>
+          <span>{{ message }}</span>
+        </div>
+        {% endfor %}
       </div>
-      {% endfor %}
+      {% endif %}
     {% endwith %}
     {% block content %}{% endblock %}
   </main>
 
-  <footer class="border-t border-slate-200 bg-white py-8">
+  <footer class="mt-auto border-t border-slate-200 bg-white py-8">
     <div class="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-4 text-center text-sm text-slate-500 sm:flex-row sm:px-6 lg:px-8">
-      <p>&copy; 2026 TempWork — local shifts, made simple.</p>
-      <p>Find help today. Find work today.</p>
+      <div class="flex items-center gap-2">
+        <span class="grid h-6 w-6 place-items-center rounded-md bg-slate-900 font-display text-xs font-extrabold text-white">W</span>
+        <p class="font-medium text-slate-600">&copy; 2026 WorkTap — urgent shifts &amp; micro-gigs, made simple.</p>
+      </div>
+      <p class="text-xs text-slate-400">4-digit OTP check-ins · Non-custodial direct UPI · Verified talent</p>
     </div>
   </footer>
 

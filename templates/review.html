@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}Leave a review | TempWork{% endblock %}
+{% block title %}Leave a Review | WorkTap{% endblock %}
 
 {% block content %}
 <section class="mx-auto max-w-lg">
-  <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md">
+  <div class="wt-card overflow-hidden">
     <div class="border-b border-slate-100 bg-gradient-to-r from-amber-50 to-orange-50 px-6 py-5">
-      <div class="flex items-center gap-3">
-        <span class="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-amber-700">
+      <div class="flex items-center gap-3.5">
+        <span class="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700 ring-1 ring-amber-200/70">
           <i data-lucide="star" class="h-6 w-6"></i>
         </span>
         <div>
           <p class="text-xs font-bold uppercase tracking-widest text-amber-700">Rate your experience</p>
-          <h1 class="text-xl font-extrabold text-slate-900">{{ job.title }}</h1>
+          <h1 class="font-display text-xl font-extrabold text-slate-900">{{ job.title }}</h1>
         </div>
       </div>
     </div>
@@ -52,7 +52,7 @@
       </label>
 
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <button type="submit" class="inline-flex items-center justify-center gap-2 rounded-lg bg-brand-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700 hover:shadow-md">
+        <button type="submit" class="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">
           <i data-lucide="send" class="h-4 w-4"></i>
           Submit review
         </button>

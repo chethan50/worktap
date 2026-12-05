@@ -1,256 +1,373 @@
 {% extends "base.html" %}
 
-{% block title %}Post a job | TempWork{% endblock %}
+{% block title %}Post a Shift or Task | WorkTap{% endblock %}
 
 {% block content %}
 <section class="mx-auto max-w-3xl">
-  <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md">
-    <div class="border-b border-slate-100 bg-slate-50 px-6 py-5">
-      <div class="flex items-center gap-3">
-        <span class="grid h-11 w-11 place-items-center rounded-xl bg-brand-100 text-brand-600">
+  <div class="wt-card overflow-hidden">
+    <div class="border-b border-slate-100 bg-slate-50/80 px-6 py-5">
+      <div class="flex items-center gap-3.5">
+        <span class="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand-100 text-brand-600 ring-1 ring-brand-200/70">
           <i data-lucide="plus-circle" class="h-6 w-6"></i>
         </span>
         <div>
-          <h1 class="text-2xl font-extrabold text-slate-900">Post a new shift</h1>
-          <p class="text-sm text-slate-500">Fill in the details — add location for distance matching.</p>
+          <h1 class="font-display text-2xl font-extrabold text-slate-900" id="post-job-heading">Post a shift or micro-gig</h1>
+          <p class="text-sm text-slate-500" id="post-job-subtitle">Structured in 4 quick steps — smart category suggestions adapt automatically as you type.</p>
         </div>
       </div>
     </div>
 
-    <form method="post" class="grid gap-5 p-6 md:grid-cols-2" id="job-form">
+    <form method="post" class="divide-y divide-slate-100" id="job-form" aria-labelledby="post-job-heading">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <label class="font-semibold md:col-span-2">
-        <span class="text-sm font-bold text-slate-700">Job title</span>
-        <input class="form-input" name="title" required placeholder="e.g. Weekend retail assistant">
-      </label>
-      <label class="font-semibold md:col-span-2">
-        <span class="text-sm font-bold text-slate-700">Description</span>
-        <textarea class="form-input min-h-[6rem] resize-y" name="description" required placeholder="What will the worker do?"></textarea>
-      </label>
 
-      <!-- Category selection with custom text reveal for "Other" -->
-      <div class="space-y-2">
-        <label class="font-semibold block">
-          <span class="text-sm font-bold text-slate-700">Category</span>
-          <select id="category-choice" class="form-input mt-1 w-full" name="category">
-            {% for category in job_categories %}
-            <option>{{ category }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <div id="custom-category-container" style="display: none;">
-          <label class="font-semibold block">
-            <span class="text-sm font-bold text-slate-700">Specify category</span>
-            <input id="custom-category-input" class="form-input mt-1 w-full" name="custom_category" placeholder="e.g. Landscaping, Photography">
-          </label>
-        </div>
-      </div>
-
-      <label class="font-semibold">
-        <span class="text-sm font-bold text-slate-700">Pay (₹)</span>
-        <input class="form-input" name="pay" type="number" min="0" required placeholder="500">
-      </label>
-
-      <label class="font-semibold">
-        <span class="text-sm font-bold text-slate-700">Slots needed</span>
-        <input class="form-input" name="slots_needed" type="number" min="1" required value="1">
-      </label>
-
-      <!-- Duration selection with custom free-text reveal -->
-      <div class="space-y-2">
-        <label class="font-semibold block">
-          <span class="text-sm font-bold text-slate-700">Duration</span>
-          <select id="duration-choice" class="form-input mt-1 w-full" name="duration_choice">
-            {% for duration in duration_presets %}
-            <option>{{ duration }}</option>
-            {% endfor %}
-            <option>Custom</option>
-          </select>
-        </label>
-        <div id="custom-duration-container" style="display: none;">
-          <label class="font-semibold block">
-            <span class="text-sm font-bold text-slate-700">Custom duration</span>
-            <input id="custom-duration-input" class="form-input mt-1 w-full" name="custom_duration" placeholder="e.g. 2.5 hours, 3 days">
-          </label>
-        </div>
-      </div>
-
-      <label class="font-semibold">
-        <span class="text-sm font-bold text-slate-700">Date needed</span>
-        <input class="form-input" name="date_needed" type="date" required>
-      </label>
-      <label class="font-semibold">
-        <span class="text-sm font-bold text-slate-700">Start time</span>
-        <input class="form-input" name="start_time" type="time" required>
-      </label>
-      <label class="font-semibold">
-        <span class="text-sm font-bold text-slate-700">End time</span>
-        <input class="form-input" name="end_time" type="time" required>
-      </label>
-
-      <!-- Redesigned unified Location control -->
-      <div class="rounded-xl border border-slate-200 bg-slate-50 p-5 md:col-span-2 space-y-4">
-        <div>
-          <div class="flex items-center gap-2">
-            <i data-lucide="map-pin" class="h-5 w-5 text-brand-600"></i>
-            <h2 class="text-base font-bold text-slate-900">Job location</h2>
-            <span class="text-xs font-bold text-rose-500">* Required</span>
-          </div>
-          <p class="mt-1 text-xs text-slate-500">Specify where the shift will take place. Coordinates are optional; distance matching automatically handles text-only locations.</p>
+      <!-- SECTION 1: Work Mode & Urgency -->
+      <div class="space-y-4 p-6">
+        <div class="flex items-center gap-2.5">
+          <span class="grid h-6 w-6 place-items-center rounded-full bg-brand-600 text-xs font-extrabold text-white">1</span>
+          <h2 class="font-display text-base font-extrabold text-slate-900">Work Mode &amp; Urgency</h2>
         </div>
 
-        <!-- Mode selector options -->
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-4" id="location-mode-selector">
-          <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:border-brand-500 transition">
-            <input type="radio" name="location_mode" value="search" checked class="text-brand-600 focus:ring-brand-500 mt-0.5">
-            <div class="ml-2.5">
-              <span class="block text-xs font-bold text-slate-800">Search location</span>
-              <span class="block text-[11px] text-slate-500">Search via map</span>
-            </div>
-          </label>
-
-          <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:border-brand-500 transition">
-            <input type="radio" name="location_mode" value="manual" class="text-brand-600 focus:ring-brand-500 mt-0.5">
-            <div class="ml-2.5">
-              <span class="block text-xs font-bold text-slate-800">Type manually</span>
-              <span class="block text-[11px] text-slate-500">Free text address</span>
-            </div>
-          </label>
-
-          <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:border-brand-500 transition">
-            <input type="radio" name="location_mode" value="current" class="text-brand-600 focus:ring-brand-500 mt-0.5">
-            <div class="ml-2.5">
-              <span class="block text-xs font-bold text-slate-800">Use current location</span>
-              <span class="block text-[11px] text-slate-500">GPS & reverse geocode</span>
-            </div>
-          </label>
-
-          {% if owner_profile and owner_profile.saved_address %}
-          <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:border-brand-500 transition" id="saved-address-option"
-                 data-saved-address="{{ owner_profile.saved_address }}"
-                 data-saved-lat="{{ owner_profile.saved_latitude or '' }}"
-                 data-saved-lon="{{ owner_profile.saved_longitude or '' }}">
-            <input type="radio" name="location_mode" value="saved" class="text-brand-600 focus:ring-brand-500 mt-0.5">
-            <div class="ml-2.5 overflow-hidden">
-              <span class="block text-xs font-bold text-slate-800">Use saved address</span>
-              <span class="block text-[11px] text-slate-500 truncate" title="{{ owner_profile.saved_address }}">{{ owner_profile.saved_address }}</span>
-            </div>
-          </label>
-          {% endif %}
-        </div>
-
-        <!-- Mode 1: Search panel -->
-        <div id="panel-search-location" class="space-y-2">
-          <div class="flex gap-2">
-            <div class="relative flex-1">
-              <input id="location-search-input" type="text" class="form-input w-full pl-9" placeholder="e.g. Indiranagar, Bengaluru or MG Road">
-              <i data-lucide="search" class="absolute left-3 top-3 h-4 w-4 text-slate-400"></i>
-            </div>
-            <button id="btn-search-location" type="button" class="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700 shrink-0">
-              <i data-lucide="search" class="h-4 w-4"></i>
-              Search
-            </button>
-          </div>
-          <div id="search-status-message" class="text-xs text-slate-500" style="display: none;"></div>
-          <!-- Clickable search results -->
-          <div id="search-results-list" class="space-y-1.5 pt-1" style="display: none;"></div>
-          <!-- Manual fallback prompt when search has no results or fails -->
-          <div id="manual-fallback-box" style="display: none;" class="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
-            <p id="manual-fallback-msg" class="text-xs text-amber-900 font-medium"></p>
-            <button id="btn-use-manual-fallback" type="button" class="inline-flex items-center gap-1.5 rounded-md bg-slate-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-900 transition">
-              <i data-lucide="check" class="h-3.5 w-3.5"></i>
-              <span id="btn-manual-fallback-text">Use as location description</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Mode: Manual text input panel -->
-        <div id="panel-manual-location" style="display: none;" class="space-y-2">
-          <div class="flex gap-2">
-            <input id="manual-location-input" type="text" class="form-input w-full" placeholder="e.g. Near Metro Station, Indiranagar 100ft Road">
-            <button id="btn-confirm-manual" type="button" class="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700 shrink-0">
-              <i data-lucide="check" class="h-4 w-4"></i>
-              Set location
-            </button>
-          </div>
-          <p class="text-xs text-slate-500">No map coordinates required. Workers without proximity match will see this shift under "Other" distances.</p>
-        </div>
-
-        <!-- Mode 2: Current location panel -->
-        <div id="panel-current-location" style="display: none;" class="space-y-2">
-          <div class="flex flex-wrap items-center gap-3">
-            <button id="btn-detect-location" type="button" class="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 shadow-sm transition hover:border-brand-600 hover:text-brand-600">
-              <i data-lucide="crosshair" class="h-4 w-4"></i>
-              Detect current location
-            </button>
-            <span id="current-location-status" class="text-xs text-slate-500">Browser will ask for GPS permissions and reverse-geocode your address.</span>
-          </div>
-        </div>
-
-        <!-- Mode 3: Saved address panel -->
-        {% if owner_profile and owner_profile.saved_address %}
-        <div id="panel-saved-location" style="display: none;" class="space-y-2">
-          <div class="flex items-center justify-between rounded-lg border border-brand-200 bg-brand-50/70 p-3">
-            <div class="flex items-center gap-2.5">
-              <i data-lucide="bookmark" class="h-4 w-4 text-brand-600 shrink-0"></i>
+        <fieldset class="space-y-2.5">
+          <legend class="text-xs font-bold uppercase tracking-wider text-slate-500">Select engagement type</legend>
+          <div class="grid gap-3 sm:grid-cols-2" id="job-mode-selector">
+            <label for="mode-shift" class="job-mode-card flex cursor-pointer items-start gap-3 rounded-xl border-2 border-brand-600 bg-brand-50/50 p-4 shadow-2xs transition hover:border-brand-600">
+              <input id="mode-shift" type="radio" name="job_mode" value="shift" checked class="mt-1 h-4 w-4 shrink-0">
               <div>
-                <p class="text-xs font-bold text-brand-900">Saved Address</p>
-                <p class="text-xs text-slate-700 mt-0.5">{{ owner_profile.saved_address }}</p>
-              </div>
-            </div>
-            <button id="btn-apply-saved" type="button" class="inline-flex items-center gap-1 rounded bg-brand-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-brand-700 shrink-0">
-              Select
-            </button>
-          </div>
-        </div>
-        {% endif %}
-
-        <!-- Confirmed location card -->
-        <div id="confirmed-location-card" style="display: none;" class="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3.5 space-y-3">
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex items-start gap-2.5">
-              <i data-lucide="check-circle-2" class="h-5 w-5 text-emerald-600 mt-0.5 shrink-0"></i>
-              <div>
-                <span class="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                  Confirmed Location
+                <span class="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                  <i data-lucide="zap" class="h-4 w-4 text-orange-600"></i>
+                  On-Site Daily Shift
                 </span>
-                <p id="confirmed-address-display" class="text-sm font-semibold text-slate-900 mt-1"></p>
-                <p id="confirmed-coordinates-display" class="text-xs text-emerald-700 mt-0.5"></p>
+                <span class="mt-0.5 block text-xs text-slate-600">Immediate or scheduled on-site shifts with 4-digit Start &amp; End OTP check-in.</span>
               </div>
+            </label>
+            <label for="mode-task" class="job-mode-card flex cursor-pointer items-start gap-3 rounded-xl border-2 border-slate-200 bg-white p-4 shadow-2xs transition hover:border-brand-500">
+              <input id="mode-task" type="radio" name="job_mode" value="task" class="mt-1 h-4 w-4 shrink-0">
+              <div>
+                <span class="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                  <i data-lucide="layers" class="h-4 w-4 text-violet-600"></i>
+                  Multi-Day Project / Task
+                </span>
+                <span class="mt-0.5 block text-xs text-slate-600">Deliverable-based micro-gigs (2–4 days or longer), on-site or remote.</span>
+              </div>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label for="is-urgent-toggle" class="flex cursor-pointer items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 transition hover:border-amber-300">
+            <input id="is-urgent-toggle" type="checkbox" name="is_urgent" value="1" class="mt-0.5 h-4 w-4 shrink-0 rounded">
+            <div>
+              <span class="flex items-center gap-1.5 text-sm font-bold text-amber-950">
+                <i data-lucide="flame" class="h-4 w-4 text-amber-600"></i>
+                Urgent / Same-Day Replacement
+              </span>
+              <span class="mt-0.5 block text-xs text-amber-900/75">Adds an URGENT • TODAY badge. Automatically enabled when date is today.</span>
             </div>
-            <button id="btn-change-location" type="button" class="text-xs font-bold text-slate-600 hover:text-brand-600 underline shrink-0">
-              Change
+          </label>
+
+          <label for="is-remote-toggle" class="flex cursor-pointer items-start gap-3 rounded-xl border border-sky-200 bg-sky-50/50 p-3.5 transition hover:border-sky-300">
+            <input id="is-remote-toggle" type="checkbox" name="is_remote" value="1" class="mt-0.5 h-4 w-4 shrink-0 rounded">
+            <div>
+              <span class="flex items-center gap-1.5 text-sm font-bold text-sky-950">
+                <i data-lucide="wifi" class="h-4 w-4 text-sky-600"></i>
+                Remote Work
+              </span>
+              <span class="mt-0.5 block text-xs text-sky-900/75">No physical commute required — location &amp; map coordinates become optional.</span>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <!-- SECTION 2: Role & Smart Type-Ahead Category -->
+      <div class="space-y-4 p-6">
+        <div class="flex items-center gap-2.5">
+          <span class="grid h-6 w-6 place-items-center rounded-full bg-brand-600 text-xs font-extrabold text-white">2</span>
+          <h2 class="font-display text-base font-extrabold text-slate-900">Role &amp; Category</h2>
+        </div>
+
+        <label class="block">
+          <span class="text-sm font-bold text-slate-700">Role or task title <span class="text-rose-500">*</span></span>
+          <input
+            id="job-title-input"
+            class="form-input"
+            name="title"
+            required
+            autocomplete="off"
+            placeholder="Enter role or task title"
+          >
+        </label>
+
+        <!-- Zero-Bias Blank Smart Type-Ahead Category Input -->
+        <div class="relative" id="category-combobox-wrapper">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label for="category-input" class="block text-sm font-bold text-slate-700">
+              Category <span class="text-rose-500">*</span>
+            </label>
+            <button
+              id="category-suggest-pill"
+              type="button"
+              class="hidden inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 ring-1 ring-emerald-200 transition hover:bg-emerald-100"
+            ></button>
+          </div>
+          <div class="relative">
+            <input
+              id="category-input"
+              name="category"
+              type="text"
+              required
+              value=""
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="category-suggestions"
+              placeholder="Start typing a category or pick a suggestion"
+              class="form-input pr-10"
+            >
+            <button
+              id="category-dropdown-toggle"
+              type="button"
+              aria-label="Show all categories"
+              class="absolute right-2.5 top-[calc(50%+3px)] -translate-y-1/2 rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+            >
+              <i data-lucide="chevrons-up-down" class="h-4 w-4"></i>
             </button>
           </div>
+          <div
+            id="category-suggestions"
+            role="listbox"
+            aria-label="Suggested categories"
+            class="category-dropdown hidden"
+          ></div>
+          <p class="mt-1.5 text-xs text-slate-500">Nothing is pre-selected — pick a matched category or enter any custom category name.</p>
+        </div>
 
-          <!-- Prompt to save address for future posts (only for option 1 or 2) -->
-          <div id="save-address-prompt" style="display: none;" class="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-slate-700">Save this address for future job posts?</span>
-            <div class="flex items-center gap-4 text-xs">
-              <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                <input type="radio" name="save_address" value="yes" class="text-brand-600">
-                <span class="text-slate-800 font-medium">Yes</span>
-              </label>
-              <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                <input type="radio" name="save_address" value="no" checked class="text-brand-600">
-                <span class="text-slate-800 font-medium">No</span>
+        <label class="block">
+          <span class="text-sm font-bold text-slate-700">Description <span class="text-rose-500">*</span></span>
+          <textarea
+            id="job-description-input"
+            class="form-input min-h-[6.5rem] resize-y"
+            name="description"
+            required
+            placeholder="Describe duties, timing, dress code, or deliverables..."
+          ></textarea>
+        </label>
+      </div>
+
+      <!-- SECTION 3: Compensation & Schedule -->
+      <div class="space-y-4 p-6">
+        <div class="flex items-center gap-2.5">
+          <span class="grid h-6 w-6 place-items-center rounded-full bg-brand-600 text-xs font-extrabold text-white">3</span>
+          <h2 class="font-display text-base font-extrabold text-slate-900">Compensation &amp; Schedule</h2>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <label class="block">
+            <span class="text-sm font-bold text-slate-700">Pay per person (₹) <span class="text-rose-500">*</span></span>
+            <input class="form-input" name="pay" type="number" min="0" required placeholder="e.g. 1000">
+          </label>
+
+          <label class="block">
+            <span class="text-sm font-bold text-slate-700">Slots needed <span class="text-rose-500">*</span></span>
+            <input class="form-input" name="slots_needed" type="number" min="1" required value="1">
+          </label>
+
+          <div class="space-y-2">
+            <label class="block">
+              <span class="text-sm font-bold text-slate-700">Duration <span class="text-rose-500">*</span></span>
+              <select id="duration-choice" class="form-input" name="duration_choice">
+                {% for duration in duration_presets %}
+                <option>{{ duration }}</option>
+                {% endfor %}
+                <option>Custom</option>
+              </select>
+            </label>
+            <div id="custom-duration-container" style="display: none;">
+              <label class="block">
+                <span class="text-xs font-bold text-slate-600">Custom duration</span>
+                <input id="custom-duration-input" class="form-input" name="custom_duration" placeholder="e.g. 3 days, 2.5 hours">
               </label>
             </div>
+          </div>
+
+          <label class="block">
+            <span class="text-sm font-bold text-slate-700">Date needed <span class="text-rose-500">*</span></span>
+            <input id="date-needed-input" class="form-input" name="date_needed" type="date" required data-today="{{ today.isoformat() }}">
+          </label>
+
+          <label class="block">
+            <span class="text-sm font-bold text-slate-700">Start time <span id="start-time-optional" class="hidden font-normal text-slate-400">(optional for tasks)</span></span>
+            <input id="start-time-input" class="form-input" name="start_time" type="time" required>
+          </label>
+
+          <label class="block">
+            <span class="text-sm font-bold text-slate-700">End time <span id="end-time-optional" class="hidden font-normal text-slate-400">(optional for tasks)</span></span>
+            <input id="end-time-input" class="form-input" name="end_time" type="time" required>
+          </label>
+        </div>
+      </div>
+
+      <!-- SECTION 4: Location -->
+      <div class="space-y-4 p-6">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <span class="grid h-6 w-6 place-items-center rounded-full bg-brand-600 text-xs font-extrabold text-white">4</span>
+            <h2 class="font-display text-base font-extrabold text-slate-900">Location</h2>
+            <span id="location-required-badge" class="text-xs font-bold text-rose-500">* Required</span>
           </div>
         </div>
 
-        <!-- Hidden inputs submitted with the form -->
-        <input id="job-location" name="location" type="hidden">
-        <input id="job-latitude" name="latitude" type="hidden">
-        <input id="job-longitude" name="longitude" type="hidden">
-      </div>
+        <div id="location-section" class="space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
+          <p id="location-helper-text" class="text-xs text-slate-500">Specify where the shift will take place. Coordinates are optional; distance matching automatically handles text-only locations.</p>
 
-      <div class="flex flex-wrap gap-3 md:col-span-2 pt-2">
-        <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">
-          <i data-lucide="send" class="h-4 w-4"></i>
-          Post job
-        </button>
-        <a class="inline-flex items-center rounded-lg border border-slate-300 px-6 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50" href="{{ url_for('owner_dashboard') }}">Cancel</a>
+          <!-- Mode selector options -->
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-4" id="location-mode-selector">
+            <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-2xs transition hover:border-brand-500">
+              <input type="radio" name="location_mode" value="search" checked class="mt-0.5">
+              <div class="ml-2.5">
+                <span class="block text-xs font-bold text-slate-800">Search location</span>
+                <span class="block text-[11px] text-slate-500">Search via map</span>
+              </div>
+            </label>
+
+            <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-2xs transition hover:border-brand-500">
+              <input type="radio" name="location_mode" value="manual" class="mt-0.5">
+              <div class="ml-2.5">
+                <span class="block text-xs font-bold text-slate-800">Type manually</span>
+                <span class="block text-[11px] text-slate-500">Free text address</span>
+              </div>
+            </label>
+
+            <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-2xs transition hover:border-brand-500">
+              <input type="radio" name="location_mode" value="current" class="mt-0.5">
+              <div class="ml-2.5">
+                <span class="block text-xs font-bold text-slate-800">Use current location</span>
+                <span class="block text-[11px] text-slate-500">GPS &amp; reverse geocode</span>
+              </div>
+            </label>
+
+            {% if owner_profile and owner_profile.saved_address %}
+            <label class="relative flex cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-2xs transition hover:border-brand-500" id="saved-address-option"
+                   data-saved-address="{{ owner_profile.saved_address }}"
+                   data-saved-lat="{{ owner_profile.saved_latitude or '' }}"
+                   data-saved-lon="{{ owner_profile.saved_longitude or '' }}">
+              <input type="radio" name="location_mode" value="saved" class="mt-0.5">
+              <div class="ml-2.5 overflow-hidden">
+                <span class="block text-xs font-bold text-slate-800">Use saved address</span>
+                <span class="block truncate text-[11px] text-slate-500" title="{{ owner_profile.saved_address }}">{{ owner_profile.saved_address }}</span>
+              </div>
+            </label>
+            {% endif %}
+          </div>
+
+          <!-- Mode 1: Search panel -->
+          <div id="panel-search-location" class="space-y-2">
+            <div class="flex gap-2">
+              <div class="relative flex-1">
+                <input id="location-search-input" type="text" class="form-input mt-0 w-full pl-9" placeholder="Search area, street, or landmark">
+                <i data-lucide="search" class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"></i>
+              </div>
+              <button id="btn-search-location" type="button" class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">
+                <i data-lucide="search" class="h-4 w-4"></i>
+                Search
+              </button>
+            </div>
+            <div id="search-status-message" class="text-xs text-slate-500" style="display: none;"></div>
+            <div id="search-results-list" class="space-y-1.5 pt-1" style="display: none;"></div>
+            <div id="manual-fallback-box" style="display: none;" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+              <p id="manual-fallback-msg" class="text-xs font-medium text-amber-900"></p>
+              <button id="btn-use-manual-fallback" type="button" class="inline-flex items-center gap-1.5 rounded-md bg-slate-800 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-slate-900">
+                <i data-lucide="check" class="h-3.5 w-3.5"></i>
+                <span id="btn-manual-fallback-text">Use as location description</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Mode 2: Manual text input panel -->
+          <div id="panel-manual-location" style="display: none;" class="space-y-2">
+            <div class="flex gap-2">
+              <input id="manual-location-input" type="text" class="form-input mt-0 w-full" placeholder="Enter address or nearby landmark">
+              <button id="btn-confirm-manual" type="button" class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">
+                <i data-lucide="check" class="h-4 w-4"></i>
+                Set location
+              </button>
+            </div>
+            <p class="text-xs text-slate-500">No map coordinates required. Workers without proximity match will see this listing under other jobs.</p>
+          </div>
+
+          <!-- Mode 3: Current location panel -->
+          <div id="panel-current-location" style="display: none;" class="space-y-2">
+            <div class="flex flex-wrap items-center gap-3">
+              <button id="btn-detect-location" type="button" class="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 shadow-2xs transition hover:border-brand-600 hover:text-brand-600">
+                <i data-lucide="crosshair" class="h-4 w-4"></i>
+                Detect current location
+              </button>
+              <span id="current-location-status" class="text-xs text-slate-500">Browser will ask for GPS permissions and reverse-geocode your address.</span>
+            </div>
+          </div>
+
+          <!-- Mode 4: Saved address panel -->
+          {% if owner_profile and owner_profile.saved_address %}
+          <div id="panel-saved-location" style="display: none;" class="space-y-2">
+            <div class="flex items-center justify-between rounded-lg border border-brand-200 bg-brand-50/70 p-3">
+              <div class="flex items-center gap-2.5">
+                <i data-lucide="bookmark" class="h-4 w-4 shrink-0 text-brand-600"></i>
+                <div>
+                  <p class="text-xs font-bold text-brand-900">Saved Address</p>
+                  <p class="mt-0.5 text-xs text-slate-700">{{ owner_profile.saved_address }}</p>
+                </div>
+              </div>
+              <button id="btn-apply-saved" type="button" class="inline-flex shrink-0 items-center gap-1 rounded bg-brand-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-brand-700">
+                Select
+              </button>
+            </div>
+          </div>
+          {% endif %}
+
+          <!-- Confirmed location card -->
+          <div id="confirmed-location-card" style="display: none;" class="space-y-3 rounded-lg border border-emerald-300 bg-emerald-50/80 p-3.5">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-start gap-2.5">
+                <i data-lucide="check-circle-2" class="mt-0.5 h-5 w-5 shrink-0 text-emerald-600"></i>
+                <div>
+                  <span class="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">Confirmed Location</span>
+                  <p id="confirmed-address-display" class="mt-1 text-sm font-semibold text-slate-900"></p>
+                  <p id="confirmed-coordinates-display" class="mt-0.5 text-xs text-emerald-700"></p>
+                </div>
+              </div>
+              <button id="btn-change-location" type="button" class="shrink-0 text-xs font-bold text-slate-600 underline hover:text-brand-600">Change</button>
+            </div>
+
+            <div id="save-address-prompt" style="display: none;" class="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-200/80 pt-2.5">
+              <span class="text-xs font-semibold text-slate-700">Save this address for future job posts?</span>
+              <div class="flex items-center gap-4 text-xs">
+                <label class="inline-flex cursor-pointer items-center gap-1.5">
+                  <input type="radio" name="save_address" value="yes">
+                  <span class="font-medium text-slate-800">Yes</span>
+                </label>
+                <label class="inline-flex cursor-pointer items-center gap-1.5">
+                  <input type="radio" name="save_address" value="no" checked>
+                  <span class="font-medium text-slate-800">No</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hidden inputs submitted with the form -->
+          <input id="job-location" name="location" type="hidden">
+          <input id="job-latitude" name="latitude" type="hidden">
+          <input id="job-longitude" name="longitude" type="hidden">
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3 pt-2">
+          <button type="submit" class="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">
+            <i data-lucide="send" class="h-4 w-4"></i>
+            Publish Listing
+          </button>
+          <a class="inline-flex items-center rounded-xl border border-slate-300 bg-white px-6 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50" href="{{ url_for('owner_dashboard') }}">Cancel</a>
+        </div>
       </div>
     </form>
   </div>
@@ -260,7 +377,265 @@
 {% block scripts %}
 <script>
 (function () {
-  // Part 1: Duration show/hide
+  // -------------------------------------------------------------------------
+  // Part 1: Work Mode (Shift vs Task), Urgent & Remote Toggles
+  // -------------------------------------------------------------------------
+  const jobModeRadios = document.querySelectorAll('input[name="job_mode"]');
+  const startTimeInput = document.getElementById('start-time-input');
+  const endTimeInput = document.getElementById('end-time-input');
+  const startTimeOptional = document.getElementById('start-time-optional');
+  const endTimeOptional = document.getElementById('end-time-optional');
+  const dateNeededInput = document.getElementById('date-needed-input');
+  const isUrgentToggle = document.getElementById('is-urgent-toggle');
+  const isRemoteToggle = document.getElementById('is-remote-toggle');
+  const locationRequiredBadge = document.getElementById('location-required-badge');
+  const locationHelperText = document.getElementById('location-helper-text');
+  const locationSection = document.getElementById('location-section');
+
+  function updateJobModeUI() {
+    const selectedMode = document.querySelector('input[name="job_mode"]:checked')?.value || 'shift';
+    const isTask = selectedMode === 'task';
+    document.querySelectorAll('.job-mode-card').forEach(card => {
+      const radio = card.querySelector('input[name="job_mode"]');
+      const active = Boolean(radio && radio.checked);
+      card.classList.toggle('border-brand-600', active);
+      card.classList.toggle('bg-brand-50/50', active);
+      card.classList.toggle('border-slate-200', !active);
+      card.classList.toggle('bg-white', !active);
+    });
+    if (startTimeInput && endTimeInput) {
+      startTimeInput.required = !isTask;
+      endTimeInput.required = !isTask;
+    }
+    if (startTimeOptional) startTimeOptional.classList.toggle('hidden', !isTask);
+    if (endTimeOptional) endTimeOptional.classList.toggle('hidden', !isTask);
+  }
+
+  function updateRemoteUI() {
+    const isRemote = Boolean(isRemoteToggle && isRemoteToggle.checked);
+    if (locationRequiredBadge) {
+      locationRequiredBadge.textContent = isRemote ? 'Optional (Remote)' : '* Required';
+      locationRequiredBadge.className = isRemote
+        ? 'text-xs font-bold text-sky-700'
+        : 'text-xs font-bold text-rose-500';
+    }
+    if (locationHelperText) {
+      locationHelperText.textContent = isRemote
+        ? 'Remote work enabled — leave blank to list as "Remote", or optionally add a preferred city/timezone.'
+        : 'Specify where the shift will take place. Coordinates are optional; distance matching automatically handles text-only locations.';
+    }
+    if (locationSection) {
+      locationSection.classList.toggle('opacity-80', isRemote);
+    }
+  }
+
+  jobModeRadios.forEach(radio => radio.addEventListener('change', updateJobModeUI));
+  if (isRemoteToggle) isRemoteToggle.addEventListener('change', updateRemoteUI);
+  if (dateNeededInput && isUrgentToggle) {
+    dateNeededInput.addEventListener('change', () => {
+      if (dateNeededInput.value && dateNeededInput.value === dateNeededInput.dataset.today) {
+        isUrgentToggle.checked = true;
+      }
+    });
+  }
+  updateJobModeUI();
+  updateRemoteUI();
+
+  // -------------------------------------------------------------------------
+  // Part 2: Zero-Bias Smart Type-Ahead Category Suggestions
+  // -------------------------------------------------------------------------
+  const ALL_CATEGORIES = {{ job_categories|tojson }};
+  const KEYWORD_MAP = [
+    { category: 'Hospitality', keywords: ['server', 'waiter', 'waitress', 'chef', 'cook', 'banquet', 'kitchen', 'hotel', 'barista', 'bartender', 'cater', 'restaurant', 'cafe', 'host', 'steward'] },
+    { category: 'Software/IT', keywords: ['react', 'python', 'flask', 'web', 'bug', 'app', 'code', 'developer', 'dev', 'frontend', 'backend', 'design', 'ui', 'ux', 'figma', 'website', 'api', 'data', 'sql', 'javascript', 'script', 'wordpress'] },
+    { category: 'Delivery', keywords: ['delivery', 'rider', 'courier', 'driver', 'parcel', 'dispatch', 'drop', 'pickup', 'logistics', 'bike', 'fleet'] },
+    { category: 'Cleaning', keywords: ['clean', 'housekeeping', 'janitor', 'sanitize', 'maid', 'sweep', 'wash', 'deep clean'] },
+    { category: 'Retail', keywords: ['store', 'cashier', 'warehouse', 'stock', 'shop', 'sales', 'billing', 'inventory', 'merchandis', 'counter', 'shelf', 'packer'] },
+    { category: 'Event Staff', keywords: ['event', 'usher', 'stage', 'concert', 'wedding', 'booth', 'crew', 'expo', 'promo', 'registration', 'bouncer', 'crowd'] },
+    { category: 'Tutoring/Education', keywords: ['tutor', 'teach', 'coach', 'mentor', 'math', 'science', 'english', 'exam', 'class', 'trainer', 'workshop'] },
+    { category: 'Home Services', keywords: ['repair', 'electric', 'plumb', 'carpenter', 'paint', 'ac ', 'appliance', 'handyman', 'garden', 'pest', 'install'] },
+    { category: 'Hardware/Technical', keywords: ['hardware', 'network', 'router', 'cctv', 'laptop', 'pc', 'printer', 'technician', 'cable', 'av ', 'audio', 'sound', 'lighting'] }
+  ];
+
+  const titleInput = document.getElementById('job-title-input');
+  const categoryInput = document.getElementById('category-input');
+  const categoryDropdown = document.getElementById('category-suggestions');
+  const categoryToggleBtn = document.getElementById('category-dropdown-toggle');
+  const categorySuggestPill = document.getElementById('category-suggest-pill');
+  const comboboxWrapper = document.getElementById('category-combobox-wrapper');
+  let highlightedIndex = -1;
+
+  function scoreCategories(titleText, catText) {
+    const combined = (titleText + ' ' + catText).toLowerCase();
+    const catQuery = catText.trim().toLowerCase();
+    const matched = [];
+    const others = [];
+
+    ALL_CATEGORIES.forEach(cat => {
+      const catLower = cat.toLowerCase();
+      let score = 0;
+      let reason = '';
+
+      if (catQuery && catLower.startsWith(catQuery)) {
+        score += 100;
+        reason = 'Direct match';
+      } else if (catQuery && catLower.includes(catQuery)) {
+        score += 70;
+        reason = 'Match';
+      }
+
+      const rule = KEYWORD_MAP.find(r => r.category === cat);
+      if (rule && combined.trim()) {
+        const hit = rule.keywords.find(kw => combined.includes(kw));
+        if (hit) {
+          score += 90;
+          reason = 'Suggested';
+        }
+      }
+
+      if (score > 0) {
+        matched.push({ category: cat, score, reason });
+      } else {
+        others.push({ category: cat, score: 0, reason: '' });
+      }
+    });
+
+    matched.sort((a, b) => b.score - a.score);
+    return { matched, others };
+  }
+
+  function closeCategoryDropdown() {
+    categoryDropdown.classList.add('hidden');
+    categoryInput.setAttribute('aria-expanded', 'false');
+    highlightedIndex = -1;
+  }
+
+  function renderCategorySuggestions(openDropdown = true) {
+    const titleVal = titleInput ? titleInput.value : '';
+    const catVal = categoryInput.value;
+    const { matched, others } = scoreCategories(titleVal, catVal);
+    const items = [...matched, ...others];
+    const trimmedCat = catVal.trim();
+    const exactExists = ALL_CATEGORIES.some(c => c.toLowerCase() === trimmedCat.toLowerCase());
+
+    if (matched.length > 0 && !trimmedCat && categorySuggestPill) {
+      categorySuggestPill.textContent = 'Suggested: ' + matched[0].category + ' (click to apply)';
+      categorySuggestPill.dataset.suggested = matched[0].category;
+      categorySuggestPill.classList.remove('hidden');
+    } else if (categorySuggestPill) {
+      categorySuggestPill.classList.add('hidden');
+    }
+
+    categoryDropdown.innerHTML = '';
+
+    if (trimmedCat && !exactExists) {
+      const customBtn = document.createElement('button');
+      customBtn.type = 'button';
+      customBtn.setAttribute('role', 'option');
+      customBtn.className = 'category-option font-semibold text-brand-700';
+      customBtn.dataset.value = trimmedCat;
+      customBtn.innerHTML = '<span>Use custom category: <strong></strong></span><span class="rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-bold text-brand-700">Custom</span>';
+      customBtn.querySelector('strong').textContent = '"' + trimmedCat + '"';
+      customBtn.addEventListener('mousedown', e => {
+        e.preventDefault();
+        selectCategory(trimmedCat);
+      });
+      categoryDropdown.appendChild(customBtn);
+    }
+
+    items.forEach(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'option');
+      btn.className = 'category-option';
+      btn.dataset.value = item.category;
+      const badgeHtml = item.reason
+        ? '<span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">' + item.reason + '</span>'
+        : '';
+      btn.innerHTML = '<span class="font-medium">' + item.category + '</span>' + badgeHtml;
+      btn.addEventListener('mousedown', e => {
+        e.preventDefault();
+        selectCategory(item.category);
+      });
+      categoryDropdown.appendChild(btn);
+    });
+
+    if (openDropdown) {
+      categoryDropdown.classList.remove('hidden');
+      categoryInput.setAttribute('aria-expanded', 'true');
+      highlightedIndex = -1;
+    }
+  }
+
+  function selectCategory(val) {
+    categoryInput.value = val;
+    if (categorySuggestPill) categorySuggestPill.classList.add('hidden');
+    closeCategoryDropdown();
+  }
+
+  if (categorySuggestPill) {
+    categorySuggestPill.addEventListener('click', () => {
+      if (categorySuggestPill.dataset.suggested) {
+        selectCategory(categorySuggestPill.dataset.suggested);
+      }
+    });
+  }
+
+  if (titleInput) {
+    titleInput.addEventListener('input', () => {
+      const hasQuery = titleInput.value.trim().length >= 2;
+      const { matched } = scoreCategories(titleInput.value, categoryInput.value);
+      if (hasQuery && matched.length > 0 && !categoryInput.value.trim()) {
+        renderCategorySuggestions(true);
+      } else if (!hasQuery && !categoryInput.value.trim() && categorySuggestPill) {
+        categorySuggestPill.classList.add('hidden');
+      }
+    });
+  }
+
+  categoryInput.addEventListener('focus', () => renderCategorySuggestions(true));
+  categoryInput.addEventListener('input', () => renderCategorySuggestions(true));
+  categoryInput.addEventListener('keydown', e => {
+    const options = Array.from(categoryDropdown.querySelectorAll('[role="option"]'));
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (categoryDropdown.classList.contains('hidden')) renderCategorySuggestions(true);
+      highlightedIndex = Math.min(highlightedIndex + 1, options.length - 1);
+      options.forEach((opt, i) => opt.classList.toggle('is-highlighted', i === highlightedIndex));
+      if (options[highlightedIndex]) options[highlightedIndex].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      highlightedIndex = Math.max(highlightedIndex - 1, 0);
+      options.forEach((opt, i) => opt.classList.toggle('is-highlighted', i === highlightedIndex));
+      if (options[highlightedIndex]) options[highlightedIndex].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && !categoryDropdown.classList.contains('hidden') && highlightedIndex >= 0 && options[highlightedIndex]) {
+      e.preventDefault();
+      selectCategory(options[highlightedIndex].dataset.value);
+    } else if (e.key === 'Escape') {
+      closeCategoryDropdown();
+    }
+  });
+
+  if (categoryToggleBtn) {
+    categoryToggleBtn.addEventListener('click', () => {
+      if (categoryDropdown.classList.contains('hidden')) {
+        renderCategorySuggestions(true);
+        categoryInput.focus();
+      } else {
+        closeCategoryDropdown();
+      }
+    });
+  }
+
+  document.addEventListener('click', e => {
+    if (comboboxWrapper && !comboboxWrapper.contains(e.target) && e.target !== titleInput) {
+      closeCategoryDropdown();
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Part 3: Duration Show/Hide
+  // -------------------------------------------------------------------------
   const durationChoice = document.getElementById('duration-choice');
   const customDurationContainer = document.getElementById('custom-duration-container');
   const customDurationInput = document.getElementById('custom-duration-input');
@@ -269,30 +644,14 @@
     const isCustom = durationChoice.value === 'Custom';
     customDurationContainer.style.display = isCustom ? 'block' : 'none';
     customDurationInput.required = isCustom;
-    if (!isCustom) {
-      customDurationInput.value = '';
-    }
+    if (!isCustom) customDurationInput.value = '';
   }
   durationChoice.addEventListener('change', updateDuration);
   updateDuration();
 
-  // Part 2: Category "Other" show/hide
-  const categoryChoice = document.getElementById('category-choice');
-  const customCategoryContainer = document.getElementById('custom-category-container');
-  const customCategoryInput = document.getElementById('custom-category-input');
-
-  function updateCategory() {
-    const isOther = categoryChoice.value === 'Other';
-    customCategoryContainer.style.display = isOther ? 'block' : 'none';
-    customCategoryInput.required = isOther;
-    if (!isOther) {
-      customCategoryInput.value = '';
-    }
-  }
-  categoryChoice.addEventListener('change', updateCategory);
-  updateCategory();
-
-  // Part 3: Unified Location Control
+  // -------------------------------------------------------------------------
+  // Part 4: Unified 4-Mode Nominatim Location Control
+  // -------------------------------------------------------------------------
   const modeRadios = document.querySelectorAll('input[name="location_mode"]');
   const panelSearch = document.getElementById('panel-search-location');
   const panelManual = document.getElementById('panel-manual-location');
@@ -343,9 +702,7 @@
   }
 
   modeRadios.forEach(radio => {
-    radio.addEventListener('change', e => {
-      switchMode(e.target.value);
-    });
+    radio.addEventListener('change', e => switchMode(e.target.value));
   });
 
   function setConfirmedLocation(address, lat, lon, allowSaveFuture) {
@@ -371,7 +728,6 @@
       saveAddressPrompt.style.display = 'none';
     }
 
-    // Scroll card into view smoothly
     confirmedCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     if (typeof lucide !== 'undefined') lucide.createIcons();
   }
@@ -387,9 +743,7 @@
   if (btnUseManualFallback) {
     btnUseManualFallback.addEventListener('click', () => {
       const q = searchInput.value.trim();
-      if (q) {
-        setConfirmedLocation(q, null, null, false);
-      }
+      if (q) setConfirmedLocation(q, null, null, false);
     });
   }
 
@@ -399,27 +753,25 @@
       if (val) {
         setConfirmedLocation(val, null, null, false);
       } else {
-        alert('Please enter a location description.');
         manualInput.focus();
       }
     });
     manualInput.addEventListener('keydown', e => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
         btnConfirmManual.click();
       }
     });
   }
 
-  // Current location
   function triggerCurrentLocation() {
     if (!navigator.geolocation) {
       currentStatus.textContent = 'Geolocation is not supported by your browser. Please type location manually.';
-      currentStatus.className = 'text-xs text-rose-600 font-semibold';
+      currentStatus.className = 'text-xs font-semibold text-rose-600';
       return;
     }
     currentStatus.textContent = 'Detecting current position…';
-    currentStatus.className = 'text-xs text-brand-600 font-semibold';
+    currentStatus.className = 'text-xs font-semibold text-brand-600';
 
     navigator.geolocation.getCurrentPosition(
       pos => {
@@ -432,7 +784,7 @@
           .then(data => {
             if (data.address) {
               currentStatus.textContent = 'Location confirmed via GPS!';
-              currentStatus.className = 'text-xs text-emerald-600 font-semibold';
+              currentStatus.className = 'text-xs font-semibold text-emerald-600';
               setConfirmedLocation(data.address, lat, lon, true);
             } else {
               const fallback = 'Current location (' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ')';
@@ -450,35 +802,31 @@
       },
       err => {
         currentStatus.textContent = 'Unable to retrieve GPS location (' + (err.message || 'Permission denied') + '). You can type your location manually.';
-        currentStatus.className = 'text-xs text-rose-600 font-semibold';
+        currentStatus.className = 'text-xs font-semibold text-rose-600';
       },
       { timeout: 10000 }
     );
   }
 
-  if (btnDetect) {
-    btnDetect.addEventListener('click', triggerCurrentLocation);
-  }
+  if (btnDetect) btnDetect.addEventListener('click', triggerCurrentLocation);
 
-  // Location search
   function performSearch() {
     const q = searchInput.value.trim();
     if (!q) {
       searchStatus.textContent = 'Please enter an area, street, or city to search.';
       searchStatus.style.display = 'block';
-      searchStatus.className = 'text-xs text-amber-600 font-semibold';
+      searchStatus.className = 'text-xs font-semibold text-amber-600';
       if (manualFallbackBox) manualFallbackBox.style.display = 'none';
       return;
     }
 
     searchStatus.textContent = 'Searching location…';
     searchStatus.style.display = 'block';
-    searchStatus.className = 'text-xs text-brand-600 font-semibold';
+    searchStatus.className = 'text-xs font-semibold text-brand-600';
     searchResultsList.innerHTML = '';
     searchResultsList.style.display = 'none';
     if (manualFallbackBox) manualFallbackBox.style.display = 'none';
 
-    // AbortController for 8 second client timeout
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
 
@@ -490,99 +838,99 @@
       .then(data => {
         if (!data.results || data.results.length === 0) {
           searchStatus.textContent = 'No matching locations found for "' + q + '".';
-          searchStatus.className = 'text-xs text-slate-600 font-semibold';
+          searchStatus.className = 'text-xs font-semibold text-slate-600';
           showManualFallback(q);
           return;
         }
 
         searchStatus.textContent = 'Found ' + data.results.length + ' matching location' + (data.results.length > 1 ? 's' : '') + '. Click one to select, or use text directly:';
-        searchStatus.className = 'text-xs text-slate-700 font-semibold';
+        searchStatus.className = 'text-xs font-semibold text-slate-700';
         searchResultsList.innerHTML = '';
 
-        data.results.forEach((item, index) => {
+        data.results.forEach(item => {
           const card = document.createElement('button');
           card.type = 'button';
-          card.className = 'w-full text-left p-2.5 rounded-lg border border-slate-200 bg-white hover:border-brand-500 hover:bg-brand-50/40 transition flex items-start gap-2.5 group';
-          card.innerHTML = `
-            <i data-lucide="map-pin" class="h-4 w-4 text-slate-400 group-hover:text-brand-600 mt-0.5 shrink-0"></i>
-            <span class="text-xs text-slate-800 group-hover:text-brand-900 leading-snug">${item.display_name}</span>
-          `;
+          card.className = 'group flex w-full items-start gap-2.5 rounded-lg border border-slate-200 bg-white p-2.5 text-left transition hover:border-brand-500 hover:bg-brand-50/40';
+          const icon = document.createElement('i');
+          icon.dataset.lucide = 'map-pin';
+          icon.className = 'mt-0.5 h-4 w-4 shrink-0 text-slate-400 group-hover:text-brand-600';
+          const label = document.createElement('span');
+          label.className = 'text-xs leading-snug text-slate-800 group-hover:text-brand-900';
+          label.textContent = item.display_name;
+          card.appendChild(icon);
+          card.appendChild(label);
           card.addEventListener('click', () => {
             setConfirmedLocation(item.display_name, item.lat, item.lon, true);
           });
           searchResultsList.appendChild(card);
         });
 
-        // Also add manual text option at the bottom of search results
         showManualFallback(q);
         searchResultsList.style.display = 'block';
         if (typeof lucide !== 'undefined') lucide.createIcons();
       })
-      .catch(err => {
+      .catch(() => {
         clearTimeout(timeoutId);
         searchStatus.textContent = 'Location search timed out or was unavailable.';
-        searchStatus.className = 'text-xs text-rose-600 font-semibold';
+        searchStatus.className = 'text-xs font-semibold text-rose-600';
         showManualFallback(q);
       });
   }
 
-  if (btnSearch) {
-    btnSearch.addEventListener('click', performSearch);
-  }
+  if (btnSearch) btnSearch.addEventListener('click', performSearch);
   if (searchInput) {
     searchInput.addEventListener('keydown', e => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
         performSearch();
       }
     });
   }
 
-  // Saved address
   function applySavedAddress() {
     if (!savedOption) return;
     const address = savedOption.dataset.savedAddress;
     const lat = savedOption.dataset.savedLat ? parseFloat(savedOption.dataset.savedLat) : null;
     const lon = savedOption.dataset.savedLon ? parseFloat(savedOption.dataset.savedLon) : null;
-    if (address) {
-      setConfirmedLocation(address, lat, lon, false);
-    }
+    if (address) setConfirmedLocation(address, lat, lon, false);
   }
 
-  if (btnApplySaved) {
-    btnApplySaved.addEventListener('click', applySavedAddress);
-  }
+  if (btnApplySaved) btnApplySaved.addEventListener('click', applySavedAddress);
 
   if (btnChangeLocation) {
     btnChangeLocation.addEventListener('click', () => {
       confirmedCard.style.display = 'none';
       const checkedRadio = document.querySelector('input[name="location_mode"]:checked');
-      if (checkedRadio) {
-        switchMode(checkedRadio.value);
-      }
+      if (checkedRadio) switchMode(checkedRadio.value);
     });
   }
 
-  // Form submission check: never block if text is available
   const form = document.getElementById('job-form');
   form.addEventListener('submit', e => {
+    const isRemote = Boolean(isRemoteToggle && isRemoteToggle.checked);
     if (!jobLocationInput.value.trim()) {
       const searchVal = searchInput ? searchInput.value.trim() : '';
       const manualVal = manualInput ? manualInput.value.trim() : '';
       const fallback = searchVal || manualVal;
       if (fallback) {
         setConfirmedLocation(fallback, null, null, false);
+      } else if (isRemote) {
+        jobLocationInput.value = 'Remote';
+        jobLatInput.value = '';
+        jobLonInput.value = '';
       } else {
         e.preventDefault();
-        alert('Please enter or select a location for your job.');
         const searchRadio = document.querySelector('input[name="location_mode"][value="search"]');
         if (searchRadio) {
           searchRadio.checked = true;
           switchMode('search');
         }
-        if (searchInput) {
-          searchInput.focus();
+        if (searchStatus) {
+          searchStatus.textContent = 'Please enter or select a location (or check Remote Work above).';
+          searchStatus.style.display = 'block';
+          searchStatus.className = 'text-xs font-semibold text-rose-600';
         }
+        if (searchInput) searchInput.focus();
       }
     }
   });

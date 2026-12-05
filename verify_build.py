@@ -8,7 +8,15 @@ import re
 # instance/tempwork.db is never modified or dropped during test runs.
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
-from app import ADMIN_EMAILS, advance_amount, app, build_upi_link, format_inr, remaining_amount
+from app import (
+    ADMIN_EMAILS,
+    advance_amount,
+    app,
+    build_upi_link,
+    format_inr,
+    remaining_amount,
+    worker_reliability,
+)
 from models import Application, Job, OwnerProfile, Payment, Review, User, WorkerProfile, db
 
 
@@ -57,10 +65,20 @@ def run_tests():
         admin_email = "admin@test.com"
         ADMIN_EMAILS.add(admin_email)
 
+        client = app.test_client()
+
+        # ---------------------------------------------------------
+        # WorkTap Branding & Landing Page Verification
+        # ---------------------------------------------------------
+        home_resp = client.get("/")
+        assert home_resp.status_code == 200
+        home_html = home_resp.get_data(as_text=True)
+        assert "WorkTap" in home_html, "Landing page must use WorkTap branding"
+        assert "TempWork" not in home_html, "Landing page should not contain legacy TempWork branding"
+
         # ---------------------------------------------------------
         # Bug 8: CSRF Protection Verification
         # ---------------------------------------------------------
-        client = app.test_client()
         # Direct POST without CSRF token must be rejected with 400 Bad Request
         csrf_block_resp = client.post("/login", data={"email": "nobody@test.com", "password": "pass"})
         assert csrf_block_resp.status_code == 400, "POST without CSRF token must return 400 Bad Request"
@@ -155,17 +173,20 @@ def run_tests():
         assert advance.status == "pending"
 
         # ---------------------------------------------------------
-        # Bug 1: Verify UPI link targets worker's UPI ID, NOT owner's
+        # Bug 1: Verify UPI link targets worker's UPI ID & uses WorkTap note
         # ---------------------------------------------------------
         upi_link = build_upi_link(worker, advance.amount, advance.payment_type)
         assert "pa=worker@upi" in upi_link
         assert "owner@upi" not in upi_link
+        assert "tn=WorkTap" in upi_link, f"Expected WorkTap UPI note, got {upi_link}"
 
         resp = client.get(f"/payments/{advance.id}")
         assert resp.status_code == 200
         html = resp.get_data(as_text=True)
         assert "worker@upi" in html
         assert "Mark as Sent" in html
+        assert "<svg" in html, "Payment page must render inline server-generated SVG QR code"
+        assert "cdn.jsdelivr.net/npm/qrcode" not in html, "Broken external QR CDN script must not be used"
         assert f"pa={w_profile.upi_id}" in html or "worker@upi" in html
 
         # Verify missing UPI ID displays clear explanatory message
@@ -338,8 +359,304 @@ def run_tests():
         # ---------------------------------------------------------
         assert format_inr(1000) == "1,000"
 
+        # ---------------------------------------------------------
+        # WorkTap: Shift vs Multi-Day Task, Remote Tasks, Pitch,
+        # 4-Digit Start & End OTP Handshake, and Reliability Score
+        # ---------------------------------------------------------
+        fresh_worker = create_user("Fresh Worker", "fresh@test.com")
+        db.session.add(
+            WorkerProfile(
+                user_id=fresh_worker.id,
+                bio="Full-stack dev & hospitality helper",
+                skills="Hospitality, Software/IT",
+                availability="Immediate",
+                upi_id="fresh@upi",
+            )
+        )
+        db.session.commit()
+
+        # Brand new worker has "New Talent" reliability badge
+        fresh_rel = worker_reliability(fresh_worker.id)
+        assert fresh_rel["count"] == 0
+        assert fresh_rel["label"] == "New Talent"
+
+        # Owner profile page renders cleanly without unused upi_id input
+        client.get("/logout")
+        post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
+        owner_prof_resp = client.get("/complete-profile/owner")
+        assert owner_prof_resp.status_code == 200
+        owner_prof_html = owner_prof_resp.get_data(as_text=True)
+        assert 'name="upi_id"' not in owner_prof_html, "Unused owner upi_id input should be removed"
+        assert "Worker Mode" in owner_prof_html and "Hirer Mode" in owner_prof_html
+
+        # ---------------------------------------------------------
+        # Stage 3: Zero-bias placeholders & blank type-ahead category
+        # ---------------------------------------------------------
+        post_page_resp = client.get("/dashboard/owner/post-job")
+        assert post_page_resp.status_code == 200
+        post_page_html = post_page_resp.get_data(as_text=True)
+        assert 'placeholder="Enter role or task title"' in post_page_html
+        assert 'placeholder="Describe duties, timing, dress code, or deliverables..."' in post_page_html
+        assert "Urgent hotel banquet server" not in post_page_html
+        assert 'id="category-input"' in post_page_html
+        assert 'value=""' in post_page_html
+        assert 'id="category-choice"' not in post_page_html, "Legacy pre-selected category <select> should be removed"
+
+        # Custom category string works directly via the blank type-ahead field
+        custom_cat_resp = post_with_csrf(
+            client,
+            "/dashboard/owner/post-job",
+            data={
+                "job_mode": "task",
+                "is_remote": "1",
+                "title": "Product Photo Retouching",
+                "description": "Color-correct 25 product photos.",
+                "category": "Photography",
+                "pay": "1500",
+                "slots_needed": "1",
+                "duration_choice": "2 days",
+                "location": "",
+                "date_needed": str(date.today() + timedelta(days=3)),
+            },
+            follow_redirects=True,
+        )
+        assert custom_cat_resp.status_code == 200
+        photo_job = Job.query.filter_by(title="Product Photo Retouching").first()
+        assert photo_job is not None and photo_job.category == "Photography"
+
+        # Owner posts (A) Urgent On-Site Shift for today (auto-urgent)
+        urgent_shift_resp = post_with_csrf(
+            client,
+            "/dashboard/owner/post-job",
+            data={
+                "job_mode": "shift",
+                "title": "Urgent Hotel Replacement Server",
+                "description": "Cover banquet dinner service today.",
+                "category": "Hospitality",
+                "pay": "1000",
+                "slots_needed": "1",
+                "duration_choice": "1 day",
+                "location": "Grand Plaza Hotel, Indiranagar",
+                "date_needed": str(date.today()),
+                "start_time": "17:00",
+                "end_time": "23:00",
+            },
+            follow_redirects=True,
+        )
+        assert urgent_shift_resp.status_code == 200
+        urgent_shift = Job.query.filter_by(title="Urgent Hotel Replacement Server").first()
+        assert urgent_shift is not None
+        assert urgent_shift.job_mode == "shift"
+        assert urgent_shift.is_urgent is True, "Same-day shift should auto-set is_urgent=True"
+        assert urgent_shift.is_remote is False
+
+        # Owner posts (B) Remote Multi-Day Task (no physical location or coordinates required)
+        remote_task_resp = post_with_csrf(
+            client,
+            "/dashboard/owner/post-job",
+            data={
+                "job_mode": "task",
+                "is_remote": "1",
+                "title": "Build WorkTap Landing Component",
+                "description": "Deliver responsive HTML/CSS component in 3 days.",
+                "category": "Software/IT",
+                "pay": "4500",
+                "slots_needed": "1",
+                "duration_choice": "Custom",
+                "custom_duration": "3 days",
+                "location": "",
+                "date_needed": str(date.today() + timedelta(days=2)),
+                "start_time": "",
+                "end_time": "",
+            },
+            follow_redirects=True,
+        )
+        assert remote_task_resp.status_code == 200
+        remote_task = Job.query.filter_by(title="Build WorkTap Landing Component").first()
+        assert remote_task is not None
+        assert remote_task.job_mode == "task"
+        assert remote_task.is_remote is True
+        assert remote_task.is_urgent is False
+        assert remote_task.location == "Remote"
+        assert remote_task.latitude is None and remote_task.longitude is None
+        assert remote_task.start_time == "Flexible"
+
+        # ---------------------------------------------------------
+        # Stage 3: Own-job "Your Listing" guardrail on Worker Dashboard
+        # ---------------------------------------------------------
+        owner_as_worker_html = client.get("/dashboard/worker").get_data(as_text=True)
+        assert "Your Listing" in owner_as_worker_html
+        assert f'action="/jobs/{urgent_shift.id}/apply"' not in owner_as_worker_html, (
+            "Owner's own shift should not render an Apply form on Worker Dashboard"
+        )
+
+        # ---------------------------------------------------------
+        # Stage 3: Incomplete worker profile banner & guardrails
+        # ---------------------------------------------------------
+        create_user("No Profile User", "noprofile@test.com")
+        db.session.commit()
+        client.get("/logout")
+        post_with_csrf(client, "/login", data={"email": "noprofile@test.com", "password": "pass123"})
+        no_prof_html = client.get("/dashboard/worker").get_data(as_text=True)
+        assert "Complete your worker profile to apply for shifts" in no_prof_html
+        assert "Complete Profile to Apply" in no_prof_html
+        assert f'action="/jobs/{urgent_shift.id}/apply"' not in no_prof_html
+        # Direct POST without worker profile redirects cleanly to /complete-profile/worker
+        direct_apply_resp = post_with_csrf(client, f"/jobs/{urgent_shift.id}/apply")
+        assert direct_apply_resp.status_code == 302
+        assert "/complete-profile/worker" in direct_apply_resp.headers["Location"]
+
+        # Fresh worker (with NO GPS coordinates) sees badges, search, quick filters, and tailored apply UI
+        client.get("/logout")
+        post_with_csrf(client, "/login", data={"email": "fresh@test.com", "password": "pass123"})
+        w_html = client.get("/dashboard/worker").get_data(as_text=True)
+        assert "WorkTap" in w_html
+        assert 'id="job-search-input"' in w_html
+        assert "Photography" in w_html, "Custom category should appear in worker dashboard filter chips"
+        assert "Urgent Hotel Replacement Server" in w_html
+        assert "Build WorkTap Landing Component" in w_html
+        assert "URGENT • TODAY" in w_html
+        assert "On-Site Shift" in w_html
+        assert "Multi-Day Task" in w_html
+        assert "Remote micro-gigs &amp; tasks" in w_html or "Remote micro-gigs & tasks" in w_html
+        for quick_chip in ("Urgent Today", "On-Site Shifts", "Multi-Day / Remote"):
+            assert quick_chip in w_html, f"Missing quick filter chip: {quick_chip}"
+
+        # Tailored apply UX: 1-tap apply (no pitch input) on On-Site Shifts, pitch box on Multi-Day Tasks
+        assert f'id="pitch-{urgent_shift.id}"' not in w_html, "On-Site Shift should keep fast 1-tap Apply"
+        assert f'id="pitch-{remote_task.id}"' in w_html, "Multi-Day Task should include optional pitch field"
+
+        # Fast 1-tap apply on On-Site Shift + pitch apply on Multi-Day Task
+        post_with_csrf(client, f"/jobs/{urgent_shift.id}/apply")
+        shift_app = Application.query.filter_by(job_id=urgent_shift.id, worker_id=fresh_worker.id).first()
+        assert shift_app is not None
+        assert shift_app.pitch is None
+
+        # After applying, shift card shows "Applied ✓" instead of a duplicate Apply button
+        w_after_apply_html = client.get("/dashboard/worker").get_data(as_text=True)
+        assert "Applied ✓" in w_after_apply_html
+        assert f'action="/jobs/{urgent_shift.id}/apply"' not in w_after_apply_html
+
+        post_with_csrf(
+            client,
+            f"/jobs/{remote_task.id}/apply",
+            data={"pitch": "4 years frontend Tailwind & Flask experience — portfolio ready."},
+        )
+        task_app = Application.query.filter_by(job_id=remote_task.id, worker_id=fresh_worker.id).first()
+        assert task_app is not None
+        assert task_app.pitch == "4 years frontend Tailwind & Flask experience — portfolio ready."
+
+        # Owner sees New Talent badge & task pitch, accepts shift -> auto-generates 4-digit start_otp & end_otp + 30% advance
+        client.get("/logout")
+        post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
+        owner_before_accept = client.get("/dashboard/owner").get_data(as_text=True)
+        assert "New Talent" in owner_before_accept
+        assert "4 years frontend Tailwind" in owner_before_accept
+
+        post_with_csrf(client, f"/applications/{shift_app.id}/accept")
+        db.session.refresh(shift_app)
+        assert shift_app.status == "accepted"
+        assert shift_app.start_otp is not None and len(shift_app.start_otp) == 4 and shift_app.start_otp.isdigit()
+        assert shift_app.end_otp is not None and len(shift_app.end_otp) == 4 and shift_app.end_otp.isdigit()
+        assert shift_app.start_otp != shift_app.end_otp
+        assert shift_app.shift_stage == "hired"
+
+        shift_advance = Payment.query.filter_by(application_id=shift_app.id, payment_type="advance").first()
+        assert shift_advance is not None and shift_advance.amount == 300
+
+        owner_after_accept = client.get("/dashboard/owner").get_data(as_text=True)
+        assert shift_app.start_otp in owner_after_accept
+        assert shift_app.end_otp in owner_after_accept
+
+        # Owner marks 30% advance UPI payment as sent
+        post_with_csrf(client, f"/payments/{shift_advance.id}/mark-sent")
+        assert db.session.get(Payment, shift_advance.id).status == "sent"
+
+        # Worker verifies Start OTP -> checked_in, confirms 30% advance UPI, verifies End OTP -> completed
+        client.get("/logout")
+        post_with_csrf(client, "/login", data={"email": "fresh@test.com", "password": "pass123"})
+
+        # Wrong Start OTP rejected
+        wrong_otp = "0000" if shift_app.start_otp != "0000" else "9999"
+        wrong_resp = post_with_csrf(
+            client,
+            f"/applications/{shift_app.id}/verify-otp",
+            data={"otp_type": "start", "otp": wrong_otp},
+            follow_redirects=True,
+        )
+        assert b"Incorrect Start OTP" in wrong_resp.get_data()
+        db.session.refresh(shift_app)
+        assert shift_app.shift_stage == "hired"
+
+        # End OTP cannot skip Start OTP
+        skip_resp = post_with_csrf(
+            client,
+            f"/applications/{shift_app.id}/verify-otp",
+            data={"otp_type": "end", "otp": shift_app.end_otp},
+            follow_redirects=True,
+        )
+        assert b"verify your Start OTP first" in skip_resp.get_data()
+
+        # Valid Start OTP transitions hired -> checked_in
+        start_resp = post_with_csrf(
+            client,
+            f"/applications/{shift_app.id}/verify-otp",
+            data={"otp_type": "start", "otp": shift_app.start_otp},
+            follow_redirects=True,
+        )
+        assert b"Start OTP verified" in start_resp.get_data()
+        db.session.refresh(shift_app)
+        assert shift_app.shift_stage == "checked_in"
+
+        # Worker confirms receipt of 30% advance UPI payment
+        post_with_csrf(client, f"/payments/{shift_advance.id}/confirm")
+        assert db.session.get(Payment, shift_advance.id).status == "confirmed"
+
+        # Valid End OTP transitions checked_in -> completed
+        end_resp = post_with_csrf(
+            client,
+            f"/applications/{shift_app.id}/verify-otp",
+            data={"otp_type": "end", "otp": shift_app.end_otp},
+            follow_redirects=True,
+        )
+        assert b"Attendance verified" in end_resp.get_data()
+        db.session.refresh(shift_app)
+        assert shift_app.shift_stage == "completed"
+
+        # Reliability badge updates to proven score ("✓ 1 Shift • 100% On-Time")
+        proven_rel = worker_reliability(fresh_worker.id)
+        assert proven_rel["count"] == 1
+        assert proven_rel["pct"] == 100
+        assert proven_rel["label"] == "✓ 1 Shift • 100% On-Time"
+
+        # Owner completes shift (triggers remaining 70% UPI = ₹700) and leaves 5-star review for worker
+        client.get("/logout")
+        post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
+        owner_verified_html = client.get("/dashboard/owner").get_data(as_text=True)
+        assert "✓ 1 Shift • 100% On-Time" in owner_verified_html
+        post_with_csrf(client, f"/jobs/{urgent_shift.id}/complete")
+        rem_payment = Payment.query.filter_by(application_id=shift_app.id, payment_type="remaining").first()
+        assert rem_payment is not None and rem_payment.amount == 700
+
+        post_with_csrf(
+            client,
+            f"/jobs/{urgent_shift.id}/review",
+            data={"reviewee_id": fresh_worker.id, "rating": "5", "comment": "Punctual and professional!"},
+        )
+        assert Review.query.filter_by(job_id=urgent_shift.id, reviewer_id=owner.id, reviewee_id=fresh_worker.id).count() == 1
+
+        # Worker leaves mutual 5-star review for owner
+        client.get("/logout")
+        post_with_csrf(client, "/login", data={"email": "fresh@test.com", "password": "pass123"})
+        post_with_csrf(
+            client,
+            f"/jobs/{urgent_shift.id}/review",
+            data={"reviewee_id": owner.id, "rating": "5", "comment": "Clear OTP check-in and fast UPI payout!"},
+        )
+        assert Review.query.filter_by(job_id=urgent_shift.id, reviewer_id=fresh_worker.id, reviewee_id=owner.id).count() == 1
+
         ADMIN_EMAILS.discard(admin_email)
-        print("ALL AUDIT FIXES AND REGRESSION TESTS PASSED SUCCESSFULLY!")
+        print("ALL WORKTAP FEATURES, AUDIT FIXES, AND REGRESSION TESTS PASSED SUCCESSFULLY!")
 
 
 if __name__ == "__main__":
