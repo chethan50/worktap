@@ -106,3 +106,12 @@ This living log records meaningful project changes in plain language. Add a date
 - **Correctness**: atomic slot claiming (no overfilled jobs); jobs complete only once the work date arrives or all hired workers verified attendance; pagination happens in SQL with a capped limit; owner/worker dashboards no longer run one query per applicant or job; "On-Time" relabelled "Show-Up" because it measures check-ins; deprecated `datetime.utcnow` replaced.
 - **New features**: owners can cancel jobs (before any payment is sent), workers can withdraw pending applications, and categories expanded from 10 to 29 fields (healthcare, driving, security, care work, creative, finance, agriculture, manufacturing and more) with matching smart suggestions.
 - Added `README.md`, refreshed `.env.example`, and a second test suite (`run_hardening_tests`) covering every fix above.
+
+## 2026-12-05 — phone OTP verification and password reset
+
+- Signup now asks for a mobile number (Indian numbers can be typed without +91; others need their country code) and sends a 6-digit SMS code. Nothing in the app works until the number is verified; existing accounts are asked to add and verify a number at their next login.
+- Log in with email **or** verified phone number.
+- New "Forgot password?" flow: a reset code goes to the verified phone (and email when SMTP is set up). The response is identical whether or not an account exists, and a successful reset signs out every other session (`session_version`).
+- Codes: 6 digits, 10-minute expiry, 5 wrong attempts, 60-second resend cooldown, 5 sends per hour, stored as HMAC hashes, single use. An unverified claim on a number never blocks its real owner, and changing a verified number needs the current password.
+- New `notifications.py` with console (dev), Twilio and MSG91 SMS backends plus SMTP email, using only the standard library.
+- New pages: verify phone, change number, forgot password, reset password. Third test suite (`run_phone_and_reset_tests`) covers all of the above, including a stubbed Twilio request.

@@ -1,5 +1,7 @@
 """Routes and application setup for the WorkTap marketplace."""
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -10,7 +12,7 @@ import urllib.request
 import uuid
 from collections import OrderedDict, defaultdict, deque
 from math import asin, cos, radians, sin, sqrt
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import wraps
 from urllib.parse import quote
 
@@ -22,7 +24,8 @@ import segno
 from sqlalchemy import text, update
 from werkzeug.utils import secure_filename
 
-from models import Application, Job, OwnerProfile, Payment, Review, User, WorkerProfile, db
+import notifications
+from models import Application, Job, OwnerProfile, Payment, Review, User, VerificationCode, WorkerProfile, db, utc_now
 
 load_dotenv()
 
@@ -67,6 +70,12 @@ LOGIN_MAX_FAILURES = 5
 LOGIN_WINDOW_SECONDS = 15 * 60
 UPI_ID_PATTERN = re.compile(r"^[A-Za-z0-9._\-]{2,256}@[A-Za-z][A-Za-z0-9.\-]{1,63}$")
 NOMINATIM_CONTACT = os.environ.get("NOMINATIM_CONTACT", "").strip()
+
+# One-time codes sent by SMS/email for phone verification and password reset.
+CODE_TTL = timedelta(minutes=10)
+CODE_MAX_ATTEMPTS = 5
+CODE_RESEND_COOLDOWN = timedelta(seconds=60)
+CODE_MAX_SENDS_PER_HOUR = 5
 
 # Part-time work spans every field, so categories cover blue-collar, white-collar,
 # care, creative and student-friendly gigs. "Other" still accepts free text.
@@ -119,6 +128,7 @@ class SlidingWindowLimiter:
 login_limiter = SlidingWindowLimiter(LOGIN_MAX_FAILURES, LOGIN_WINDOW_SECONDS)
 login_ip_limiter = SlidingWindowLimiter(LOGIN_MAX_FAILURES * 4, LOGIN_WINDOW_SECONDS)
 signup_limiter = SlidingWindowLimiter(10, 60 * 60)
+forgot_limiter = SlidingWindowLimiter(10, 60 * 60)
 geocode_limiter = SlidingWindowLimiter(1, 1.0)  # Nominatim policy: max 1 request/second
 _geocode_cache = OrderedDict()
 _geocode_cache_lock = threading.Lock()
@@ -134,6 +144,10 @@ with app.app_context():
         required_columns = {
             "users": {
                 "is_admin": "BOOLEAN NOT NULL DEFAULT 0",
+                "phone": "VARCHAR(20)",
+                "phone_verified": "BOOLEAN NOT NULL DEFAULT 0",
+                "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
+                "session_version": "INTEGER NOT NULL DEFAULT 0",
             },
             "owner_profiles": {
                 "upi_id": "VARCHAR(100)",
@@ -169,6 +183,8 @@ with app.app_context():
             for column_name, column_type in new_columns.items():
                 if column_name not in columns:
                     db.session.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}"))
+        # SQLite can't add a UNIQUE column in place, so enforce it with an index.
+        db.session.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone ON users (phone)"))
         db.session.commit()
 
 
@@ -233,6 +249,162 @@ def client_ip():
 def is_valid_upi_id(upi_id):
     """Return True for a plausible UPI VPA such as name@okbank."""
     return bool(UPI_ID_PATTERN.match(upi_id))
+
+
+def normalize_phone(raw):
+    """Return an E.164 phone number, or None if it isn't a valid mobile number.
+
+    Indian numbers may be typed as 9876543210, 09876543210, 919876543210 or
+    +91 98765 43210. Other countries must include their + country code.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    has_plus = raw.startswith("+")
+    digits = re.sub(r"[\s\-().]", "", raw.lstrip("+"))
+    if not digits.isdigit():
+        return None
+    if has_plus:
+        number = "+" + digits
+    elif len(digits) == 10:
+        number = "+91" + digits
+    elif len(digits) == 11 and digits.startswith("0"):
+        number = "+91" + digits[1:]
+    elif len(digits) == 12 and digits.startswith("91"):
+        number = "+" + digits
+    else:
+        return None
+    if number.startswith("+91"):
+        return number if re.fullmatch(r"\+91[6-9]\d{9}", number) else None
+    return number if re.fullmatch(r"\+[1-9]\d{7,14}", number) else None
+
+
+def mask_phone(phone):
+    """Show only the last 4 digits, e.g. +91 ••••••3210."""
+    if not phone:
+        return ""
+    prefix = "+91 " if phone.startswith("+91") else phone[:3] + " "
+    return f"{prefix}••••••{phone[-4:]}"
+
+
+def find_user_by_identifier(identifier):
+    """Look an account up by email, or by a verified phone number."""
+    identifier = (identifier or "").strip()
+    if "@" in identifier:
+        return User.query.filter_by(email=identifier.lower()).first()
+    phone = normalize_phone(identifier)
+    if phone:
+        return User.query.filter_by(phone=phone, phone_verified=True).first()
+    return None
+
+
+def release_unverified_phone(phone, keep_user_id=None):
+    """Free a number held by an unverified account, so a typo can't block its real owner."""
+    holder = User.query.filter_by(phone=phone).first()
+    if holder and holder.id != keep_user_id and not holder.phone_verified:
+        holder.phone = None
+        db.session.flush()
+        return True
+    return holder is None or holder.id == keep_user_id
+
+
+class CodeThrottled(Exception):
+    """Too many codes requested recently."""
+
+
+def hash_code(code):
+    """Keyed hash so stored codes can't be read back or brute-forced offline."""
+    return hmac.new(app.config["SECRET_KEY"].encode(), code.encode(), hashlib.sha256).hexdigest()
+
+
+def issue_code(user, purpose, destinations):
+    """Create and send a 6-digit code. `destinations` is a list of (channel, address).
+
+    Raises CodeThrottled when the resend cooldown or hourly cap is hit, and
+    notifications.DeliveryError when no channel accepted the message.
+    """
+    now = utc_now()
+    recent = (
+        VerificationCode.query.filter(
+            VerificationCode.user_id == user.id,
+            VerificationCode.purpose == purpose,
+            VerificationCode.created_at > now - timedelta(hours=1),
+        )
+        .order_by(VerificationCode.created_at.desc())
+        .all()
+    )
+    if recent and now - recent[0].created_at < CODE_RESEND_COOLDOWN:
+        wait = int((CODE_RESEND_COOLDOWN - (now - recent[0].created_at)).total_seconds()) + 1
+        raise CodeThrottled(f"Please wait {wait} seconds before requesting another code.")
+    if len(recent) >= CODE_MAX_SENDS_PER_HOUR:
+        raise CodeThrottled("Too many codes requested. Please try again in an hour.")
+
+    # Only the newest code is valid.
+    VerificationCode.query.filter_by(user_id=user.id, purpose=purpose, consumed_at=None).update(
+        {"consumed_at": now}, synchronize_session=False
+    )
+    code = f"{secrets.randbelow(10 ** 6):06d}"
+    record = VerificationCode(
+        user_id=user.id,
+        purpose=purpose,
+        channel=",".join(channel for channel, _ in destinations),
+        destination=",".join(address for _, address in destinations),
+        code_hash=hash_code(code),
+        expires_at=now + CODE_TTL,
+    )
+    db.session.add(record)
+    db.session.commit()
+
+    action = "verify your phone" if purpose == "verify_phone" else "reset your password"
+    body = f"{code} is your WorkTap code to {action}. It expires in 10 minutes. Never share it with anyone."
+    delivered = 0
+    for channel, address in destinations:
+        try:
+            if channel == "sms":
+                notifications.send_sms(address, body, otp=code)
+            else:
+                notifications.send_email(address, "Your WorkTap code", body)
+            delivered += 1
+        except (notifications.DeliveryError, KeyError) as error:
+            app.logger.error("Could not send %s code via %s: %s", purpose, channel, error)
+    if not delivered:
+        record.consumed_at = utc_now()
+        db.session.commit()
+        raise notifications.DeliveryError("No channel accepted the message.")
+
+    if notifications.sms_backend() == "console" and (app.debug or app.testing):
+        flash(f"Development mode (no SMS provider configured): your code is {code}.")
+    return code
+
+
+def check_code(user, purpose, submitted):
+    """Verify a submitted code. Returns (ok, message_if_not_ok); a success consumes it."""
+    record = (
+        VerificationCode.query.filter_by(user_id=user.id, purpose=purpose, consumed_at=None)
+        .order_by(VerificationCode.created_at.desc())
+        .first()
+    )
+    if record is None or record.expires_at < utc_now():
+        return False, "That code is invalid or has expired. Request a new one."
+    if record.attempts >= CODE_MAX_ATTEMPTS:
+        return False, "Too many wrong codes. Request a new one."
+    submitted = re.sub(r"\s", "", submitted or "")
+    if not hmac.compare_digest(hash_code(submitted), record.code_hash):
+        record.attempts += 1
+        db.session.commit()
+        remaining = CODE_MAX_ATTEMPTS - record.attempts
+        if remaining <= 0:
+            return False, "Too many wrong codes. Request a new one."
+        return False, f"That code is incorrect. {remaining} attempt(s) left."
+    record.consumed_at = utc_now()
+    db.session.commit()
+    return True, None
+
+
+def start_login_session(user):
+    session.pop("user_id", None)
+    session["user_id"] = user.id
+    session["sv"] = user.session_version
 
 
 def generate_otp(exclude=None):
@@ -398,11 +570,17 @@ def current_user():
     user_id = session.get("user_id")
     if not user_id:
         return None
-    return db.session.get(User, user_id)
+    user = db.session.get(User, user_id)
+    # A password reset bumps session_version, signing out every older session.
+    if user is not None and session.get("sv", 0) != (user.session_version or 0):
+        session.pop("user_id", None)
+        session.pop("sv", None)
+        return None
+    return user
 
 
-def login_required(view):
-    """Redirect anonymous visitors before they can run a protected route."""
+def login_only(view):
+    """Require a logged-in user, whether or not their phone is verified yet."""
 
     @wraps(view)
     def wrapped_view(*args, **kwargs):
@@ -411,6 +589,23 @@ def login_required(view):
             session.pop("user_id", None)
             flash("Please log in to continue.")
             return redirect(url_for("login"))
+        return view(*args, **kwargs)
+
+    return wrapped_view
+
+
+def login_required(view):
+    """Require a logged-in user with a verified phone number."""
+
+    @wraps(view)
+    @login_only
+    def wrapped_view(*args, **kwargs):
+        user = current_user()
+        if not user.phone_verified:
+            if user.phone:
+                return redirect(url_for("verify_phone"))
+            flash("Add and verify your mobile number to keep using WorkTap.")
+            return redirect(url_for("account_phone"))
         return view(*args, **kwargs)
 
     return wrapped_view
@@ -454,63 +649,72 @@ def home():
 
 @app.route("/signup", methods=["GET", "POST"])
 def signup():
-    """Create an email-based account; profiles are chosen later."""
+    """Create an account, then verify the mobile number with an SMS code."""
     if request.method == "GET":
-        return render_template("signup.html")
+        return render_template("signup.html", form={})
+
+    form = {key: request.form.get(key, "").strip() for key in ("name", "email", "phone")}
+
+    def fail(message):
+        flash(message)
+        return render_template("signup.html", form=form), 400
 
     if signup_limiter.is_blocked(client_ip()):
-        flash("Too many sign-up attempts from this network. Please try again later.")
-        return redirect(url_for("signup"))
+        return fail("Too many sign-up attempts from this network. Please try again later.")
     signup_limiter.hit(client_ip())
 
-    name = request.form.get("name", "").strip()
-    email = request.form.get("email", "").strip().lower()
+    name = form["name"]
+    email = form["email"].lower()
+    phone = normalize_phone(form["phone"])
     password = request.form.get("password", "")
-    if not name or not email or not password:
-        flash("Please complete every field.")
-        return redirect(url_for("signup"))
+    if not name or not email or not form["phone"] or not password:
+        return fail("Please complete every field.")
     if len(name) > 120 or len(email) > 255 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-        flash("Please enter your name and a valid email address.")
-        return redirect(url_for("signup"))
+        return fail("Please enter your name and a valid email address.")
+    if phone is None:
+        return fail("Enter a valid mobile number, e.g. 98765 43210 or +91 98765 43210.")
     if len(password) < MIN_PASSWORD_LENGTH:
-        flash(f"Use a password of at least {MIN_PASSWORD_LENGTH} characters.")
-        return redirect(url_for("signup"))
-    if User.query.filter_by(email=email).first():
-        # Same wording whether or not the address exists elsewhere in the flow,
-        # so the form does not confirm who has an account.
-        flash("We couldn't create an account with those details. If you already have one, please log in.")
-        return redirect(url_for("login"))
+        return fail(f"Use a password of at least {MIN_PASSWORD_LENGTH} characters.")
+    if User.query.filter_by(email=email).first() or not release_unverified_phone(phone):
+        # Same wording for a taken email or phone, so the form does not confirm who has an account.
+        db.session.rollback()
+        return fail("We couldn't create an account with those details. If you already have one, please log in.")
 
-    user = User(name=name, email=email)
+    user = User(name=name, email=email, phone=phone)
     user.set_password(password)
     db.session.add(user)
     db.session.commit()
-    flash("Account created. Please log in.")
-    return redirect(url_for("login"))
+    start_login_session(user)
+    flash(f"Account created. We sent a 6-digit code to {mask_phone(phone)}.")
+    try:
+        issue_code(user, "verify_phone", [("sms", phone)])
+    except (CodeThrottled, notifications.DeliveryError):
+        flash("We couldn't send the code just now. Tap “Resend code” in a moment.")
+    return redirect(url_for("verify_phone"))
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    """Authenticate by email and save only the user's id in the session."""
+    """Authenticate by email or verified phone and save only the user's id in the session."""
     if request.method == "GET":
         return render_template("login.html")
 
-    email = request.form.get("email", "").strip().lower()
+    identifier = (request.form.get("identifier") or request.form.get("email") or "").strip()
     password = request.form.get("password", "")
-    account_key = f"{client_ip()}|{email}"
+    limiter_id = normalize_phone(identifier) or identifier.lower()
+    account_key = f"{client_ip()}|{limiter_id}"
     if login_limiter.is_blocked(account_key) or login_ip_limiter.is_blocked(client_ip()):
         flash("Too many failed login attempts. Please wait 15 minutes and try again.")
         return redirect(url_for("login"))
-    user = User.query.filter_by(email=email).first()
+    user = find_user_by_identifier(identifier)
     if user is None or not user.check_password(password):
         login_limiter.hit(account_key)
         login_ip_limiter.hit(client_ip())
-        flash("Incorrect email or password.")
+        flash("Incorrect email/phone or password.")
         return redirect(url_for("login"))
 
     login_limiter.reset(account_key)
-    session.pop("user_id", None)
-    session["user_id"] = user.id
+    start_login_session(user)
     flash(f"Welcome back, {user.name}!")
     return redirect(url_for("choose_role"))
 
@@ -519,7 +723,156 @@ def login():
 def logout():
     """Remove the login id from the session to log the current user out."""
     session.pop("user_id", None)
+    session.pop("sv", None)
     flash("You have been logged out.")
+    return redirect(url_for("login"))
+
+
+@app.route("/verify-phone", methods=["GET", "POST"])
+@login_only
+def verify_phone():
+    """Enter the SMS code that proves the account owns its mobile number."""
+    user = current_user()
+    if user.phone_verified:
+        return redirect(url_for("choose_role"))
+    if not user.phone:
+        return redirect(url_for("account_phone"))
+    if request.method == "POST":
+        ok, message = check_code(user, "verify_phone", request.form.get("code", ""))
+        if ok:
+            if not release_unverified_phone(user.phone, keep_user_id=user.id):
+                flash("That number was just verified on another account. Please use a different number.")
+                user.phone = None
+                db.session.commit()
+                return redirect(url_for("account_phone"))
+            user.phone_verified = True
+            db.session.commit()
+            flash("Phone number verified. You're all set!")
+            return redirect(url_for("choose_role"))
+        flash(message)
+        return redirect(url_for("verify_phone"))
+    return render_template("verify_phone.html", masked_phone=mask_phone(user.phone))
+
+
+@app.route("/verify-phone/resend", methods=["POST"])
+@login_only
+def resend_phone_code():
+    user = current_user()
+    if user.phone_verified or not user.phone:
+        return redirect(url_for("verify_phone"))
+    try:
+        issue_code(user, "verify_phone", [("sms", user.phone)])
+        flash(f"A new code was sent to {mask_phone(user.phone)}.")
+    except CodeThrottled as error:
+        flash(str(error))
+    except notifications.DeliveryError:
+        flash("We couldn't send the code right now. Please try again shortly.")
+    return redirect(url_for("verify_phone"))
+
+
+@app.route("/account/phone", methods=["GET", "POST"])
+@login_only
+def account_phone():
+    """Add a mobile number, or change it (which needs re-verification)."""
+    user = current_user()
+    if request.method == "GET":
+        return render_template("account_phone.html", user=user, masked_phone=mask_phone(user.phone))
+
+    phone = normalize_phone(request.form.get("phone", ""))
+    if phone is None:
+        flash("Enter a valid mobile number, e.g. 98765 43210 or +91 98765 43210.")
+        return redirect(url_for("account_phone"))
+    if user.phone_verified and not user.check_password(request.form.get("password", "")):
+        flash("Enter your current password to change a verified number.")
+        return redirect(url_for("account_phone"))
+    if phone == user.phone and user.phone_verified:
+        flash("That is already your verified number.")
+        return redirect(url_for("choose_role"))
+    if not release_unverified_phone(phone, keep_user_id=user.id):
+        db.session.rollback()
+        flash("That number is already linked to another account.")
+        return redirect(url_for("account_phone"))
+    user.phone = phone
+    user.phone_verified = False
+    db.session.commit()
+    try:
+        issue_code(user, "verify_phone", [("sms", phone)])
+        flash(f"We sent a 6-digit code to {mask_phone(phone)}.")
+    except CodeThrottled as error:
+        flash(str(error))
+    except notifications.DeliveryError:
+        flash("We couldn't send the code just now. Tap “Resend code” in a moment.")
+    return redirect(url_for("verify_phone"))
+
+
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    """Send a reset code to the account's verified phone (and email when configured)."""
+    if request.method == "GET":
+        return render_template("forgot_password.html")
+
+    identifier = request.form.get("identifier", "").strip()
+    if not identifier:
+        flash("Enter the email or mobile number on your account.")
+        return redirect(url_for("forgot_password"))
+    if forgot_limiter.is_blocked(client_ip()):
+        flash("Too many reset requests from this network. Please try again later.")
+        return redirect(url_for("forgot_password"))
+    forgot_limiter.hit(client_ip())
+
+    session["reset_identifier"] = identifier
+    user = find_user_by_identifier(identifier)
+    if user is not None:
+        destinations = []
+        if user.phone and user.phone_verified:
+            destinations.append(("sms", user.phone))
+        if notifications.email_backend() == "console" or notifications.email_is_configured():
+            destinations.append(("email", user.email))
+        if destinations:
+            try:
+                issue_code(user, "reset_password", destinations)
+            except (CodeThrottled, notifications.DeliveryError) as error:
+                app.logger.info("Password reset code not sent for user %s: %s", user.id, error)
+    # Identical response whether or not an account exists.
+    flash("If an account matches, we've sent a 6-digit reset code to its verified phone or email.")
+    return redirect(url_for("reset_password"))
+
+
+@app.route("/reset-password", methods=["GET", "POST"])
+def reset_password():
+    """Set a new password using the reset code."""
+    identifier = session.get("reset_identifier")
+    if not identifier:
+        return redirect(url_for("forgot_password"))
+    if request.method == "GET":
+        return render_template("reset_password.html", identifier=identifier)
+
+    password = request.form.get("password", "")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        flash(f"Use a password of at least {MIN_PASSWORD_LENGTH} characters.")
+        return redirect(url_for("reset_password"))
+    if password != request.form.get("confirm_password", ""):
+        flash("The two passwords don't match.")
+        return redirect(url_for("reset_password"))
+
+    user = find_user_by_identifier(identifier)
+    if user is None:
+        flash("That code is invalid or has expired. Request a new one.")
+        return redirect(url_for("reset_password"))
+    ok, message = check_code(user, "reset_password", request.form.get("code", ""))
+    if not ok:
+        flash(message)
+        return redirect(url_for("reset_password"))
+
+    user.set_password(password)
+    user.session_version = (user.session_version or 0) + 1  # sign out all other sessions
+    db.session.commit()
+    session.pop("reset_identifier", None)
+    session.pop("user_id", None)
+    session.pop("sv", None)
+    for key in [key for key in login_limiter.events if key.endswith(f"|{user.email}")]:
+        login_limiter.reset(key)
+    flash("Password updated. Please log in with your new password.")
     return redirect(url_for("login"))
 
 

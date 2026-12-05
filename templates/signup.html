@@ -16,11 +16,16 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label class="block">
         <span class="text-sm font-bold text-slate-700">Full name</span>
-        <input class="form-input" name="name" autocomplete="name" required placeholder="Your full name">
+        <input class="form-input" name="name" autocomplete="name" required maxlength="120" placeholder="Your full name" value="{{ form.get('name', '') }}">
       </label>
       <label class="block">
         <span class="text-sm font-bold text-slate-700">Email</span>
-        <input class="form-input" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required placeholder="you@example.com">
+        <input class="form-input" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required placeholder="you@example.com" value="{{ form.get('email', '') }}">
+      </label>
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Mobile number</span>
+        <input class="form-input" name="phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="98765 43210" value="{{ form.get('phone', '') }}">
+        <span class="mt-1 block text-xs text-slate-500">We'll text a 6-digit code to verify it. Indian numbers don't need +91.</span>
       </label>
       <label class="block">
         <span class="text-sm font-bold text-slate-700">Password</span>

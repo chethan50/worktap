@@ -25,8 +25,12 @@ def reset_db():
     db.create_all()
 
 
-def create_user(name, email, password="pass123"):
-    user = User(name=name, email=email)
+_phone_counter = [9000000000]
+
+
+def create_user(name, email, password="pass123", phone_verified=True):
+    _phone_counter[0] += 1
+    user = User(name=name, email=email, phone=f"+91{_phone_counter[0]}", phone_verified=phone_verified)
     user.set_password(password)
     db.session.add(user)
     db.session.flush()
@@ -34,6 +38,10 @@ def create_user(name, email, password="pass123"):
 
 
 def get_csrf(client, path=None):
+    # Tests share one app context, so Flask-WTF would reuse a token cached in `g`
+    # from another client's session. Drop it so each client gets its own.
+    from flask import g
+    g.pop("csrf_token", None)
     if path and not path.endswith(("/apply", "/complete", "/mark-sent", "/confirm", "/approve", "/reject")):
         resp = client.get(path)
         match = re.search(r'name="csrf_token"\s+value="([^"]+)"', resp.get_data(as_text=True))
@@ -685,14 +693,18 @@ def run_hardening_tests():
         assert client.get("/logout").status_code == 405
 
         # S3/S7: password policy and non-revealing duplicate message on signup
-        short = post_with_csrf(client, "/signup", data={"name": "Shorty", "email": "short@test.com", "password": "abc"},
+        short = post_with_csrf(client, "/signup", data={"name": "Shorty", "email": "short@test.com", "phone": "9811111111", "password": "abc"},
                                follow_redirects=True, fetch_path="/signup")
         assert b"at least 8 characters" in short.get_data()
         assert User.query.filter_by(email="short@test.com").first() is None
-        ok = post_with_csrf(client, "/signup", data={"name": "Asha", "email": "asha@test.com", "password": "longpassword1"},
+        ok = post_with_csrf(client, "/signup", data={"name": "Asha", "email": "asha@test.com", "phone": "9822222222", "password": "longpassword1"},
                             follow_redirects=True, fetch_path="/signup")
         assert b"Account created" in ok.get_data()
-        dup = post_with_csrf(client, "/signup", data={"name": "Asha2", "email": "asha@test.com", "password": "longpassword1"},
+        asha = User.query.filter_by(email="asha@test.com").first()
+        asha.phone_verified = True
+        db.session.commit()
+        logout(client)
+        dup = post_with_csrf(client, "/signup", data={"name": "Asha2", "email": "asha@test.com", "phone": "9833333333", "password": "longpassword1"},
                              follow_redirects=True, fetch_path="/signup")
         assert b"already registered" not in dup.get_data()
         assert b"couldn&#39;t create an account" in dup.get_data() or b"couldn't create an account" in dup.get_data()
@@ -873,6 +885,237 @@ def run_hardening_tests():
     print("ALL HARDENING TESTS PASSED SUCCESSFULLY!")
 
 
+def run_phone_and_reset_tests():
+    """Phone OTP signup, login gate, number changes and password reset."""
+    import app as app_module
+    import notifications
+    from app import CODE_MAX_ATTEMPTS, forgot_limiter, login_ip_limiter, login_limiter, mask_phone, normalize_phone, signup_limiter
+    from models import VerificationCode, utc_now
+
+    app.config["TESTING"] = True
+    with app.app_context():
+        reset_db()
+        for limiter in (login_limiter, login_ip_limiter, signup_limiter, forgot_limiter):
+            limiter.events.clear()
+        notifications.OUTBOX.clear()
+        client = app.test_client()
+
+        def last_sms(to):
+            messages = [m for m in notifications.OUTBOX if m["channel"] == "sms" and m["to"] == to]
+            assert messages, f"No SMS sent to {to}"
+            return messages[-1]["otp"]
+
+        def age_codes(user_id, seconds=120):
+            for record in VerificationCode.query.filter_by(user_id=user_id).all():
+                record.created_at = record.created_at - timedelta(seconds=seconds)
+            db.session.commit()
+
+        # Phone normalisation
+        assert normalize_phone("98765 43210") == "+919876543210"
+        assert normalize_phone("098765-43210") == "+919876543210"
+        assert normalize_phone("+91 98765 43210") == "+919876543210"
+        assert normalize_phone("919876543210") == "+919876543210"
+        assert normalize_phone("+1 415 555 2671") == "+14155552671"
+        assert normalize_phone("12345") is None
+        assert normalize_phone("5876543210") is None  # Indian mobiles start with 6-9
+        assert normalize_phone("98765abc10") is None
+        assert mask_phone("+919876543210").endswith("3210") and "98765" not in mask_phone("+919876543210")
+
+        # Signup needs a valid phone
+        no_phone = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "", "password": "longpassword1"},
+                                  fetch_path="/signup")
+        assert no_phone.status_code == 400 and b"complete every field" in no_phone.get_data()
+        bad_phone = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "12345", "password": "longpassword1"},
+                                   fetch_path="/signup")
+        assert b"valid mobile number" in bad_phone.get_data()
+        assert b'value="kiran@test.com"' in bad_phone.get_data(), "Signup form should keep typed values after an error"
+
+        # Valid signup: logged in, SMS sent, but gated until verified
+        resp = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "98765 43210", "password": "longpassword1"},
+                              fetch_path="/signup")
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/verify-phone")
+        kiran = User.query.filter_by(email="kiran@test.com").first()
+        assert kiran.phone == "+919876543210" and kiran.phone_verified is False
+        first_code = last_sms("+919876543210")
+        assert len(first_code) == 6 and first_code.isdigit()
+        stored = VerificationCode.query.filter_by(user_id=kiran.id).first()
+        assert stored.code_hash != first_code and first_code not in stored.code_hash, "Codes must be stored hashed"
+        gated = client.get("/choose-role")
+        assert gated.status_code == 302 and "/verify-phone" in gated.headers["Location"]
+        assert client.get("/dashboard/worker").status_code == 302
+        assert client.get("/verify-phone").status_code == 200
+
+        # Resend has a cooldown
+        cooldown = post_with_csrf(client, "/verify-phone/resend", fetch_path="/verify-phone", follow_redirects=True)
+        assert b"Please wait" in cooldown.get_data()
+
+        # Wrong codes are limited; after the limit even the right code fails
+        wrong = "000000" if first_code != "000000" else "111111"
+        for attempt in range(CODE_MAX_ATTEMPTS):
+            r = post_with_csrf(client, "/verify-phone", data={"code": wrong}, follow_redirects=True)
+        assert b"Too many wrong codes" in r.get_data()
+        r = post_with_csrf(client, "/verify-phone", data={"code": first_code}, follow_redirects=True)
+        assert b"Too many wrong codes" in r.get_data()
+        assert db.session.get(User, kiran.id).phone_verified is False
+
+        # Request a new code after the cooldown; the old code is now dead
+        age_codes(kiran.id)
+        post_with_csrf(client, "/verify-phone/resend", fetch_path="/verify-phone")
+        second_code = last_sms("+919876543210")
+        if second_code != first_code:
+            r = post_with_csrf(client, "/verify-phone", data={"code": first_code}, follow_redirects=True)
+            assert b"incorrect" in r.get_data() or b"invalid" in r.get_data()
+
+        # Expired codes are rejected
+        record = VerificationCode.query.filter_by(user_id=kiran.id, consumed_at=None).first()
+        real_expiry = record.expires_at
+        record.expires_at = utc_now() - timedelta(seconds=1)
+        db.session.commit()
+        r = post_with_csrf(client, "/verify-phone", data={"code": second_code}, follow_redirects=True)
+        assert b"expired" in r.get_data()
+        record.expires_at = real_expiry
+        db.session.commit()
+
+        # Correct code verifies the phone and opens the app
+        r = post_with_csrf(client, "/verify-phone", data={"code": second_code}, follow_redirects=True)
+        assert b"Phone number verified" in r.get_data()
+        assert db.session.get(User, kiran.id).phone_verified is True
+        assert client.get("/choose-role").status_code == 200
+        # The same code can't be used twice (e.g. to verify again)
+        assert VerificationCode.query.filter_by(user_id=kiran.id, consumed_at=None).count() == 0
+        logout(client)
+
+        # A verified number can't be claimed by a new signup (non-revealing message)
+        dup = post_with_csrf(client, "/signup", data={"name": "Other", "email": "other@test.com", "phone": "+919876543210", "password": "longpassword1"},
+                             fetch_path="/signup")
+        assert dup.status_code == 400 and b"couldn&#39;t create an account" in dup.get_data()
+        assert User.query.filter_by(email="other@test.com").first() is None
+
+        # An unverified claim does not block the real owner of a number
+        squatter = create_user("Squatter", "squat@test.com", phone_verified=False)
+        squatter.phone = "+919812345678"
+        db.session.commit()
+        owner_signup = post_with_csrf(client, "/signup", data={"name": "Real Owner", "email": "real@test.com", "phone": "9812345678", "password": "longpassword1"},
+                                      fetch_path="/signup")
+        assert owner_signup.status_code == 302
+        assert db.session.get(User, squatter.id).phone is None
+        assert User.query.filter_by(email="real@test.com").first().phone == "+919812345678"
+        logout(client)
+
+        # Login works with the verified phone number as well as email
+        r = post_with_csrf(client, "/login", data={"identifier": "98765 43210", "password": "longpassword1"}, fetch_path="/login")
+        assert r.status_code == 302 and r.headers["Location"].endswith("/choose-role")
+        logout(client)
+        # ...but not with an unverified number
+        r = post_with_csrf(client, "/login", data={"identifier": "9812345678", "password": "longpassword1"},
+                           fetch_path="/login", follow_redirects=True)
+        assert b"Incorrect email/phone or password" in r.get_data()
+
+        # Existing accounts without a phone are asked to add one after login
+        legacy = User(name="Legacy", email="legacy@test.com")
+        legacy.set_password("pass12345")
+        db.session.add(legacy)
+        db.session.commit()
+        post_with_csrf(client, "/login", data={"email": "legacy@test.com", "password": "pass12345"}, fetch_path="/login")
+        r = client.get("/choose-role")
+        assert r.status_code == 302 and "/account/phone" in r.headers["Location"]
+        r = post_with_csrf(client, "/account/phone", data={"phone": "9876543210"}, follow_redirects=True)
+        assert b"already linked to another account" in r.get_data()
+        post_with_csrf(client, "/account/phone", data={"phone": "7012345678"})
+        post_with_csrf(client, "/verify-phone", data={"code": last_sms("+917012345678")})
+        assert db.session.get(User, legacy.id).phone_verified is True
+        # Changing a verified number needs the current password
+        r = post_with_csrf(client, "/account/phone", data={"phone": "7012345679", "password": "wrong"}, follow_redirects=True)
+        assert b"current password" in r.get_data()
+        assert db.session.get(User, legacy.id).phone == "+917012345678"
+        logout(client)
+
+        # Password reset: same response for unknown accounts, and nothing is sent
+        sent_before = len(notifications.OUTBOX)
+        r = post_with_csrf(client, "/forgot-password", data={"identifier": "ghost@test.com"}, fetch_path="/forgot-password", follow_redirects=True)
+        assert b"If an account matches" in r.get_data()
+        assert len(notifications.OUTBOX) == sent_before
+        bad = post_with_csrf(client, "/reset-password", data={"code": "123456", "password": "newpassword9", "confirm_password": "newpassword9"},
+                             fetch_path="/reset-password", follow_redirects=True)
+        assert b"invalid or has expired" in bad.get_data()
+
+        # Kiran is logged in on a second device; reset must sign that session out
+        other_device = app.test_client()
+        post_with_csrf(other_device, "/login", data={"identifier": "kiran@test.com", "password": "longpassword1"}, fetch_path="/login")
+        assert other_device.get("/choose-role").status_code == 200
+
+        r = post_with_csrf(client, "/forgot-password", data={"identifier": "+91 98765 43210"}, fetch_path="/forgot-password", follow_redirects=True)
+        assert b"If an account matches" in r.get_data()
+        reset_code = last_sms("+919876543210")
+        assert any(m["channel"] == "email" and m["to"] == "kiran@test.com" for m in notifications.OUTBOX[-2:])
+        mismatch = post_with_csrf(client, "/reset-password", data={"code": reset_code, "password": "newpassword9", "confirm_password": "different99"},
+                                  follow_redirects=True)
+        assert b"don&#39;t match" in mismatch.get_data()
+        done = post_with_csrf(client, "/reset-password", data={"code": reset_code, "password": "newpassword9", "confirm_password": "newpassword9"},
+                              follow_redirects=True)
+        assert b"Password updated" in done.get_data()
+        kiran = db.session.get(User, kiran.id)
+        assert kiran.check_password("newpassword9") and not kiran.check_password("longpassword1")
+        other_device_resp = other_device.get("/choose-role")
+        assert other_device_resp.status_code == 302 and "/login" in other_device_resp.headers["Location"], "Old sessions must be signed out"
+        # Reset codes are single-use
+        post_with_csrf(client, "/forgot-password", data={"identifier": "kiran@test.com"}, fetch_path="/forgot-password")
+        reuse = post_with_csrf(client, "/reset-password", data={"code": reset_code, "password": "another999", "confirm_password": "another999"},
+                               follow_redirects=True)
+        assert b"Password updated" not in reuse.get_data()
+        r = post_with_csrf(client, "/login", data={"identifier": "kiran@test.com", "password": "newpassword9"}, fetch_path="/login")
+        assert r.headers["Location"].endswith("/choose-role")
+        logout(client)
+
+        # Twilio backend builds the right request (no network: urlopen is stubbed)
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b'{"sid": "SM123"}'
+
+        def fake_urlopen(request, timeout=None):
+            captured["url"], captured["data"], captured["headers"] = request.full_url, request.data, dict(request.headers)
+            return FakeResponse()
+
+        env_backup = dict(os.environ)
+        original = notifications.urllib.request.urlopen
+        os.environ.update({"SMS_BACKEND": "twilio", "TWILIO_ACCOUNT_SID": "AC123", "TWILIO_AUTH_TOKEN": "tok", "TWILIO_FROM_NUMBER": "+15550001111"})
+        notifications.urllib.request.urlopen = fake_urlopen
+        try:
+            notifications.send_sms("+919876543210", "hello", otp="123456")
+        finally:
+            notifications.urllib.request.urlopen = original
+            os.environ.clear()
+            os.environ.update(env_backup)
+        assert captured["url"] == "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json"
+        assert b"To=%2B919876543210" in captured["data"] and b"From=%2B15550001111" in captured["data"]
+        assert captured["headers"]["Authorization"].startswith("Basic ")
+
+        # A failing provider doesn't crash signup; the user can resend later
+        def broken_send(*args, **kwargs):
+            raise notifications.DeliveryError("down")
+
+        original_send = app_module.notifications.send_sms
+        app_module.notifications.send_sms = broken_send
+        try:
+            r = post_with_csrf(client, "/signup", data={"name": "Neha", "email": "neha@test.com", "phone": "9900990099", "password": "longpassword1"},
+                               fetch_path="/signup", follow_redirects=True)
+        finally:
+            app_module.notifications.send_sms = original_send
+        assert b"couldn&#39;t send the code" in r.get_data()
+        logout(client)
+
+    print("ALL PHONE VERIFICATION AND PASSWORD RESET TESTS PASSED SUCCESSFULLY!")
+
+
 if __name__ == "__main__":
     run_tests()
     run_hardening_tests()
+    run_phone_and_reset_tests()

@@ -13,9 +13,9 @@ WorkTap already does the hardest part well: two-sided hiring with OTP attendance
 
 | # | Improvement | Why it matters |
 |---|---|---|
-| 1 | **Email + phone OTP verification** at signup (SMS via MSG91/Twilio, email via SES/Resend) | Stops fake accounts and is the base for every notification. Most Indian part-time workers rely on phone, not email. |
+| 1 | ✅ *Phone OTP done 2026-12-05; email verification still to do.* **Email + phone OTP verification** at signup (SMS via MSG91/Twilio, email via SES/Resend) | Stops fake accounts and is the base for every notification. Most Indian part-time workers rely on phone, not email. |
 | 2 | **Notifications**: SMS/WhatsApp/email for new applicant, accepted, shift reminder (2 h before), payment marked sent | Without them, urgent same-day shifts go unfilled because nobody is watching the dashboard. |
-| 3 | **Password reset** via email/SMS link | No recovery flow exists today. |
+| 3 | ✅ *Done 2026-12-05.* **Password reset** via email/SMS link | No recovery flow exists today. |
 | 4 | **No-show and dispute handling**: owner marks a hired worker as no-show (blocks their remaining payment, affects Show-Up score); either side can raise a dispute that reaches the admin queue | Today a job completed after its date creates a remaining payment even when nobody checked in. |
 | 5 | **PostgreSQL + Flask-Migrate**, WSGI server, HTTPS, Redis-backed rate limits, nightly backups | Moves from a local prototype to something that can safely hold real users' data. |
 | 6 | **Build Tailwind** instead of loading the CDN script, pin Lucide icons, add a Content-Security-Policy | Faster pages on 3G/4G phones and fewer supply-chain risks. |

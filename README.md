@@ -20,6 +20,21 @@ Run the verification suite (uses an in-memory database, never touches your data)
 python verify_build.py
 ```
 
+## Phone verification and password reset
+
+Every account verifies a mobile number with a 6-digit SMS code before it can hire or work;
+accounts created before this feature are asked to add one at their next login. People can
+log in with their email or verified phone, and reset a forgotten password with a code sent
+to their verified phone (and email, when SMTP is configured).
+
+- **Local development:** no SMS account is needed. Codes are printed in the server terminal
+  as `[console SMS] ...`; with `FLASK_DEBUG=1` they are also shown on the page.
+- **Production:** set `SMS_BACKEND=twilio` or `SMS_BACKEND=msg91` (India, needs a
+  DLT-approved OTP template) plus its keys, and optionally `EMAIL_BACKEND=smtp`.
+  See `.env.example`.
+- Codes expire after 10 minutes, allow 5 wrong tries, can be resent once a minute (5 per
+  hour), and are stored only as keyed hashes. A password reset signs out every other session.
+
 ## Admin access
 
 Admins review worker ID documents at `/admin/verifications`. Sign up normally, then grant

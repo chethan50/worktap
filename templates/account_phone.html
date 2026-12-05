@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Mobile number | WorkTap{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-md py-4">
+  <div class="wt-card overflow-hidden">
+    <div class="border-b border-slate-100 bg-slate-50/80 px-6 py-6 text-center">
+      <span class="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-brand-100 text-brand-600 ring-1 ring-brand-200/70">
+        <i data-lucide="phone" class="h-6 w-6"></i>
+      </span>
+      <h1 class="mt-4 font-display text-2xl font-extrabold text-slate-900">Your mobile number</h1>
+      <p class="mt-1 text-sm text-slate-500">{% if user.phone_verified %}Verified: {{ masked_phone }}. Changing it needs a new code.{% else %}Every WorkTap account needs a verified mobile number.{% endif %}</p>
+    </div>
+    <form method="post" class="space-y-4 p-6">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Mobile number</span>
+        <input class="form-input" name="phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="98765 43210">
+      </label>
+      {% if user.phone_verified %}
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Current password</span>
+        <input class="form-input" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      {% endif %}
+      <button type="submit" class="w-full rounded-xl bg-brand-600 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">Send verification code</button>
+    </form>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>if (typeof lucide !== 'undefined') lucide.createIcons();</script>
+{% endblock %}

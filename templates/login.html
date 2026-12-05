@@ -15,11 +15,14 @@
     <form method="post" class="space-y-4 p-6">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label class="block">
-        <span class="text-sm font-bold text-slate-700">Email</span>
-        <input class="form-input" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required placeholder="you@example.com">
+        <span class="text-sm font-bold text-slate-700">Email or mobile number</span>
+        <input class="form-input" name="identifier" type="text" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" required placeholder="you@example.com or 98765 43210">
       </label>
       <label class="block">
-        <span class="text-sm font-bold text-slate-700">Password</span>
+        <span class="flex items-center justify-between text-sm font-bold text-slate-700">
+          Password
+          <a class="text-xs font-bold text-brand-600 hover:text-brand-700" href="{{ url_for('forgot_password') }}">Forgot password?</a>
+        </span>
         <input class="form-input" name="password" type="password" autocomplete="current-password" required>
       </label>
       <button type="submit" class="w-full rounded-xl bg-brand-600 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">Log in</button>

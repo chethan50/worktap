@@ -28,6 +28,13 @@ class User(db.Model):
     # Admin rights are granted explicitly (``flask --app app make-admin EMAIL``),
     # never inferred from an email address, because signup does not verify email.
     is_admin = db.Column(db.Boolean, nullable=False, default=False)
+    # Mobile number in E.164 form (e.g. +919876543210). Verified by SMS one-time code;
+    # every account needs a verified phone before it can hire or work.
+    phone = db.Column(db.String(20), nullable=True, unique=True, index=True)
+    phone_verified = db.Column(db.Boolean, nullable=False, default=False)
+    email_verified = db.Column(db.Boolean, nullable=False, default=False)
+    # Bumped on password reset so every existing login session is signed out.
+    session_version = db.Column(db.Integer, nullable=False, default=0)
     created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     # These relationships make user.owner_profile and user.worker_profile easy
@@ -190,3 +197,26 @@ class Review(db.Model):
     job = db.relationship("Job", back_populates="reviews")
     reviewer = db.relationship("User", foreign_keys=[reviewer_id], backref="reviews_written")
     reviewee = db.relationship("User", foreign_keys=[reviewee_id], backref="reviews_received")
+
+
+class VerificationCode(db.Model):
+    """A short-lived one-time code sent by SMS or email.
+
+    Only an HMAC of the code is stored, so a database leak does not reveal
+    usable codes. Purposes: "verify_phone" and "reset_password".
+    """
+
+    __tablename__ = "verification_codes"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    purpose = db.Column(db.String(30), nullable=False)
+    channel = db.Column(db.String(10), nullable=False)  # "sms" or "email"
+    destination = db.Column(db.String(255), nullable=False)
+    code_hash = db.Column(db.String(64), nullable=False)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    consumed_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
+
+    user = db.relationship("User", backref=db.backref("verification_codes", lazy=True, cascade="all, delete-orphan"))
