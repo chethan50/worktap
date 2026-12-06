@@ -153,3 +153,13 @@ This living log records meaningful project changes in plain language. Add a date
 - Docker Compose stack: PostgreSQL 17, Redis, gunicorn web (migrates on start), notification worker, daily backup loop, and Caddy with automatic HTTPS. Tested locally end to end: HTTP→HTTPS, HSTS, signup over HTTPS stored in PostgreSQL, and backups.
 - Fixed: a HEAD request to any form page (login, signup, password reset…) ran the POST handler without CSRF checks. On login it counted as a failed attempt toward the lockout.
 - Seventh test suite (`run_deployment_tests`).
+
+## 2026-12-06 — privacy and DPDP compliance
+
+- Consent at signup: 18+ confirmation, agreement to the Terms and Privacy Policy, and a short notice of what's collected and why. The accepted policy version and time are stored. Existing users (and everyone, after a policy change) see a one-time consent page, with an option to delete the account instead.
+- Public `/privacy` (purposes, sharing, retention, DPDP rights, grievance officer from env) and `/terms` pages, linked in the footer.
+- "Your data" page: JSON export of everything stored about the person (the other side's dispute text excluded), and account deletion. Deletion requires the password and typing DELETE, and is blocked while hires, UPI payments or disputes are unfinished. It anonymises the person (contact details, profile, UPI, location, documents, review comments, alerts and pitches erased; open listings cancelled; pending applications withdrawn). Completed jobs, payments and ratings stay as "Deleted user". The freed phone number can be reused.
+- Retention: approved ID and licence documents are deleted after 30 days, while "verified" stays. Expired codes, old alerts and old audit entries are purged hourly by the scheduler, or with `flask purge-expired-data`. Migration 0002 starts the clock for workers verified before this change.
+- Audit log (`audit_logs`, admin page with filter): document views (now only for files that belong to a record, served with `Cache-Control: no-store`), ID and licence decisions, dispute decisions, admin grants, exports, deletions and purges.
+- Migration `0002`. Fixed startup migration handling for `python -m flask db` and for databases left empty after `downgrade base`. A fresh SQLite database now gets its schema from migrations only.
+- Eighth test suite (`run_privacy_tests`). All eight suites pass on SQLite and PostgreSQL 17.

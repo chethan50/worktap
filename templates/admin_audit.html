@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}Audit log | WorkTap Admin{% endblock %}
+
+{% block content %}
+<section>
+  <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Admin</p>
+  <h1 class="mt-1 font-display text-3xl font-extrabold text-slate-900">Audit log</h1>
+  <p class="mt-1.5 text-sm text-slate-600">Sensitive actions: document views, reviews, dispute decisions, admin changes, exports and deletions. Kept {{ retention_days }} days; it can't be edited.</p>
+  {% with active = 'audit' %}{% include "_admin_tabs.html" %}{% endwith %}
+
+  <form method="get" class="mt-5 flex flex-wrap items-center gap-2">
+    <label class="text-sm font-bold text-slate-700" for="action-filter">Action</label>
+    <select id="action-filter" name="action" class="form-input w-auto" onchange="this.form.submit()">
+      <option value="">All</option>
+      {% for action in actions %}<option value="{{ action }}" {{ 'selected' if action == selected }}>{{ action.replace('_', ' ') }}</option>{% endfor %}
+    </select>
+    <noscript><button class="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white">Filter</button></noscript>
+    <span class="text-xs text-slate-500">Latest 200 entries</span>
+  </form>
+
+  <div class="mt-4 overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+    <table class="min-w-full text-left text-sm">
+      <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+        <tr><th class="px-4 py-3">When (UTC)</th><th class="px-4 py-3">Who</th><th class="px-4 py-3">Action</th><th class="px-4 py-3">Subject</th><th class="px-4 py-3">Detail</th><th class="px-4 py-3">IP</th></tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for entry in entries %}
+        {% set actor = users.get(entry.actor_id) %}
+        {% set subject = users.get(entry.target_id) if entry.target_type == 'user' else None %}
+        <tr>
+          <td class="whitespace-nowrap px-4 py-2.5 text-slate-500">{{ entry.created_at.strftime('%d %b %Y %H:%M') }}</td>
+          <td class="px-4 py-2.5 font-semibold text-slate-800">{{ actor.name if actor else 'System' }}</td>
+          <td class="px-4 py-2.5"><span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700">{{ entry.action.replace('_', ' ') }}</span></td>
+          <td class="px-4 py-2.5 text-slate-700">{% if subject %}{{ subject.name }} (#{{ subject.id }}){% elif entry.target_type %}{{ entry.target_type }} #{{ entry.target_id }}{% endif %}</td>
+          <td class="px-4 py-2.5 text-slate-600">{{ entry.detail or '' }}</td>
+          <td class="px-4 py-2.5 text-xs text-slate-400">{{ entry.ip_address or '' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="px-4 py-10 text-center text-slate-500">No entries yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

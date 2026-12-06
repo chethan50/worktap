@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block title %}Your data | WorkTap{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-xl py-4">
+  <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Account</p>
+  <h1 class="font-display text-2xl font-extrabold text-slate-900">Your data</h1>
+  <p class="mt-1 text-sm text-slate-600">
+    See our <a class="font-bold text-brand-600 hover:underline" href="{{ url_for('privacy_policy') }}">Privacy Policy</a> for what we keep and why.
+    {% if user.consent_at %}You agreed to version {{ user.consent_version }} on {{ user.consent_at.strftime('%d %b %Y') }}.{% endif %}
+  </p>
+
+  <div class="wt-card mt-5 p-6">
+    <h2 class="font-display text-lg font-extrabold text-slate-900">Download your data</h2>
+    <p class="mt-1 text-sm text-slate-600">A JSON file with your account, profiles, jobs, applications, payments, reviews, disputes and alerts. Documents themselves aren't included; the file says whether one is on file.</p>
+    <form method="post" action="{{ url_for('export_my_data') }}" class="mt-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:border-brand-300 hover:text-brand-600">
+        <i data-lucide="download" class="h-4 w-4"></i> Download my data
+      </button>
+    </form>
+  </div>
+
+  <div class="wt-card mt-5 border-rose-200 p-6">
+    <h2 class="font-display text-lg font-extrabold text-rose-800">Delete your account</h2>
+    <p class="mt-1 text-sm text-slate-600">
+      We erase your name, email, phone, profile, UPI ID, location, uploaded ID and licence documents, review comments and alerts,
+      and cancel your open listings and pending applications. Records of completed jobs, payments and star ratings stay for the
+      other person's history and our legal records, shown as “Deleted user”. This can't be undone.
+    </p>
+    {% if blockers %}
+    <div class="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200" role="status">
+      <p class="font-bold">You can't delete your account yet:</p>
+      <ul class="mt-1 list-disc space-y-0.5 pl-5">{% for reason in blockers %}<li>{{ reason }}</li>{% endfor %}</ul>
+    </div>
+    {% else %}
+    <form method="post" action="{{ url_for('delete_account') }}" class="mt-4 space-y-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Your password</span>
+        <input class="form-input" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <label class="block">
+        <span class="text-sm font-bold text-slate-700">Type DELETE to confirm</span>
+        <input class="form-input" name="confirm" autocomplete="off" required pattern="[Dd][Ee][Ll][Ee][Tt][Ee]" placeholder="DELETE">
+      </label>
+      <button type="submit" class="rounded-xl bg-rose-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-rose-700">Delete my account</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>if (typeof lucide !== 'undefined') lucide.createIcons();</script>
+{% endblock %}

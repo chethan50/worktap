@@ -99,9 +99,29 @@ licences and certificates at `/account/credentials`; admins approve or reject th
 (rejected files are deleted). A worker can apply once the required documents are uploaded; owners see
 each applicant's documents as verified, in review or missing.
 
+## Privacy (DPDP Act 2023)
+
+- **Consent**: signup asks people to confirm they're 18+ and agree to the Terms (`/terms`) and Privacy
+  Policy (`/privacy`), with a short notice of what's collected and why. The accepted version and time are
+  stored. When `privacy.POLICY_VERSION` changes, everyone is asked to accept again before continuing.
+- **Your data** (`/account/privacy`, linked in the footer): download a JSON export of everything stored, or
+  delete the account (password plus typing DELETE). Deletion is blocked while hires, UPI payments or
+  disputes are unfinished. Otherwise it erases name, contact details, profile, UPI ID, location,
+  documents, review comments and alerts, and cancels open listings and applications. Completed jobs,
+  payments and star ratings remain, attributed to "Deleted user".
+- **Retention** (run hourly by the scheduler or `notify-worker`, or on demand with `flask --app app purge-expired-data`):
+  ID and licence documents are deleted `ID_DOCUMENT_RETENTION_DAYS` (30) days after approval; rejected ones
+  immediately. Expired codes go after a day, alerts after `NOTIFICATION_RETENTION_DAYS` (180), audit
+  entries after `AUDIT_LOG_RETENTION_DAYS` (365).
+- **Audit log** (`/admin/audit`): every admin view of an ID or licence document, approvals and rejections,
+  dispute decisions, admin grants, data exports, deletions and retention purges, with time, actor and IP.
+- Set `DATA_FIDUCIARY_NAME`, `GRIEVANCE_OFFICER_NAME`, `GRIEVANCE_EMAIL` and `GRIEVANCE_ADDRESS`. They
+  appear in the policy. Have a lawyer review `templates/privacy.html` and `templates/terms.html` before launch.
+
 ## Admin access
 
-Admins review worker ID documents at `/admin/verifications`. Sign up normally, then grant
+Admins review worker ID documents at `/admin/verifications` and licences at `/admin/credentials`,
+resolve disputes at `/admin/disputes`, and see the audit log at `/admin/audit`. Sign up normally, then grant
 rights from the command line:
 
 ```powershell

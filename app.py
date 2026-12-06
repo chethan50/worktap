@@ -32,11 +32,12 @@ import alerts
 import backup
 import fields
 import notifications
+import privacy
 import ratelimit
 from ratelimit import SlidingWindowLimiter
 from alerts import notify
 from models import (
-    Application, Dispute, Job, Notification, OwnerProfile, Payment, Review, User, VerificationCode, WorkerCredential,
+    Application, AuditLog, Dispute, Job, Notification, OwnerProfile, Payment, Review, User, VerificationCode, WorkerCredential,
     WorkerProfile, db, utc_now,
 )
 
@@ -182,7 +183,9 @@ os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 
 def running_db_cli():
     """True inside `flask db ...`, where Alembic itself manages the schema."""
-    return "flask" in os.path.basename(sys.argv[0]).lower() and "db" in sys.argv[1:]
+    # `flask db ...` or `python -m flask db ...` (argv[0] is then .../flask/__main__.py)
+    launcher = sys.argv[0].replace("\\", "/").lower().split("/")
+    return any(part.startswith("flask") for part in launcher[-2:]) and "db" in sys.argv[1:]
 
 
 def schema_revisions():
@@ -216,9 +219,15 @@ def prepare_database():
         return
     current, head = schema_revisions()
     if current is None and is_sqlite:
-        db.create_all()
-        patch_legacy_sqlite()
-        flask_migrate.stamp()
+        from sqlalchemy import inspect
+
+        if set(inspect(db.engine).get_table_names()) - {"alembic_version"}:
+            # A pre-migrations database: bring it to the 0001 shape, then migrate forward.
+            tables = [table for table in db.metadata.sorted_tables if table.name in TABLES_AT_0001]
+            db.metadata.create_all(db.engine, tables=tables)
+            patch_legacy_sqlite()
+            flask_migrate.stamp(revision="0001")
+        flask_migrate.upgrade()
     elif current != head:
         if env_flag("AUTO_MIGRATE", default=is_sqlite):
             flask_migrate.upgrade()
@@ -227,11 +236,19 @@ def prepare_database():
                                current or "nothing", head)
 
 
+# Tables in migration 0001, the schema pre-migration SQLite databases are patched up to.
+TABLES_AT_0001 = {
+    "users", "owner_profiles", "worker_profiles", "jobs", "applications", "payments", "reviews",
+    "verification_codes", "notifications", "notification_deliveries", "disputes", "worker_credentials",
+}
+
+
 def patch_legacy_sqlite():
     """Add columns that older local SQLite databases are missing.
 
-    Kept for databases created before migrations existed. New schema changes
-    belong in a migration (`flask --app app db migrate -m "..."`), not here.
+    Kept for databases created before migrations existed: it brings them to the
+    0001 schema. Never add columns here; new schema changes are migrations
+    (`flask --app app db migrate -m "..."`).
     """
     required_columns = {
         "users": {
@@ -342,11 +359,24 @@ SCHEDULER_INTERVAL_SECONDS = 60
 _scheduler_started = threading.Event()
 
 
+PURGE_INTERVAL_SECONDS = 60 * 60
+_last_purge = [0.0]
+
+
+def run_periodic_purge():
+    """Delete data past its retention period, at most once an hour per process."""
+    if time.monotonic() - _last_purge[0] < PURGE_INTERVAL_SECONDS and _last_purge[0]:
+        return None
+    _last_purge[0] = time.monotonic()
+    return privacy.purge_expired_data(app.config["UPLOAD_FOLDER"])
+
+
 def _scheduler_loop():
     while True:
         try:
             with app.app_context():
                 alerts.run_scheduled_work()
+                run_periodic_purge()
         except Exception:  # never let the background thread die
             app.logger.exception("Notification scheduler tick failed")
         time.sleep(SCHEDULER_INTERVAL_SECONDS)
@@ -375,6 +405,9 @@ def notify_worker_command(once):
     while True:
         reminders, sent = alerts.run_scheduled_work()
         click.echo(f"reminders queued: {reminders}, deliveries sent: {sent}")
+        purged = run_periodic_purge()
+        if purged and any(purged.values()):
+            click.echo(f"purged expired data: {purged}")
         if once:
             return
         time.sleep(SCHEDULER_INTERVAL_SECONDS)
@@ -423,6 +456,13 @@ def healthz():
     return jsonify(status="ok" if healthy else "unavailable", **checks), (200 if healthy else 503)
 
 
+@app.cli.command("purge-expired-data")
+def purge_expired_data_command():
+    """Delete ID documents, codes, notifications and audit entries past retention."""
+    counts = privacy.purge_expired_data(app.config["UPLOAD_FOLDER"])
+    click.echo(", ".join(f"{kind}: {count}" for kind, count in counts.items()))
+
+
 @app.cli.command("make-admin")
 @click.argument("email")
 @click.option("--revoke", is_flag=True, help="Remove admin rights instead of granting them.")
@@ -432,6 +472,8 @@ def make_admin_command(email, revoke):
     if user is None:
         raise click.ClickException(f"No account found for {email}. Sign up first, then run this again.")
     user.is_admin = not revoke
+    privacy.audit("admin_revoked" if revoke else "admin_granted", target_type="user", target_id=user.id,
+                  detail="via command line")
     db.session.commit()
     click.echo(f"{user.email} is {'no longer' if revoke else 'now'} an admin.")
 
@@ -457,6 +499,7 @@ def shared_template_data():
         "logged_in_user": user,
         "unread_notifications": alerts.unread_count(user.id) if user else 0,
         "today": date.today(),
+        "id_retention_days": privacy.ID_DOCUMENT_RETENTION.days,
     }
 
 
@@ -826,7 +869,7 @@ def current_user():
         return None
     user = db.session.get(User, user_id)
     # A password reset bumps session_version, signing out every older session.
-    if user is not None and session.get("sv", 0) != (user.session_version or 0):
+    if user is not None and (user.deleted_at is not None or session.get("sv", 0) != (user.session_version or 0)):
         session.pop("user_id", None)
         session.pop("sv", None)
         return None
@@ -860,6 +903,8 @@ def login_required(view):
                 return redirect(url_for("verify_phone"))
             flash("Add and verify your mobile number to keep using WorkTap.")
             return redirect(url_for("account_phone"))
+        if privacy.needs_consent(user):
+            return redirect(url_for("accept_policy", next=request.full_path.rstrip("?") if request.method == "GET" else None))
         return view(*args, **kwargs)
 
     return wrapped_view
@@ -937,6 +982,9 @@ def signup():
         return fail("Enter a valid mobile number, e.g. 98765 43210 or +91 98765 43210.")
     if len(password) < MIN_PASSWORD_LENGTH:
         return fail(f"Use a password of at least {MIN_PASSWORD_LENGTH} characters.")
+    if request.form.get("consent") != "1":
+        return fail(f"To create an account, confirm you are {privacy.MIN_AGE} or older and agree to the "
+                    "Terms and Privacy Policy.")
     if User.query.filter_by(email=email).first() or not release_unverified_phone(phone):
         # Same wording for a taken email or phone, so the form does not confirm who has an account.
         db.session.rollback()
@@ -944,6 +992,7 @@ def signup():
 
     user = User(name=name, email=email, phone=phone)
     user.set_password(password)
+    privacy.record_consent(user)
     db.session.add(user)
     db.session.commit()
     start_login_session(user)
@@ -2310,6 +2359,7 @@ def resolve_dispute(dispute_id):
     if outcome == "upheld" and dispute.reason == "no_show_contested" and dispute.application.shift_stage == "no_show":
         overturn_no_show(dispute.application)
         effect = " The no-show record was removed and payment for the shift is due."
+    privacy.audit("dispute_resolved", current_user(), "dispute", dispute.id, detail=outcome)
     db.session.commit()
     job = dispute.application.job
     verdict = "in your favour" if outcome == "upheld" else "not in your favour"
@@ -2348,6 +2398,8 @@ def review_verification(profile_id, action):
         flash("That verification request is no longer pending.")
     elif action == "approve":
         profile.verification_status = "verified"
+        profile.verified_at = utc_now()
+        privacy.audit("id_verification_approved", current_user(), "user", profile.user_id)
         db.session.commit()
         notify(
             profile.user, "id_verified", "Your ID is verified",
@@ -2363,6 +2415,7 @@ def review_verification(profile_id, action):
             if os.path.isfile(document_path):
                 os.remove(document_path)
             profile.id_document_filename = None
+        privacy.audit("id_verification_rejected", current_user(), "user", profile.user_id)
         db.session.commit()
         notify(
             profile.user, "id_rejected", "ID verification not approved",
@@ -2458,6 +2511,7 @@ def review_credential(credential_id, action):
         credential.status = "verified"
         credential.review_note = note
         credential.reviewed_at = utc_now()
+        privacy.audit("credential_approved", current_user(), "user", credential.user_id, detail=credential.credential_type)
         db.session.commit()
         notify(credential.user, "credential_verified", f"{label} verified",
                "Owners now see it as verified on your applications.", link="/account/credentials")
@@ -2469,6 +2523,7 @@ def review_credential(credential_id, action):
         # Don't keep rejected identity documents.
         delete_upload(credential.document_filename)
         credential.document_filename = None
+        privacy.audit("credential_rejected", current_user(), "user", credential.user_id, detail=credential.credential_type)
         db.session.commit()
         notify(credential.user, "credential_rejected", f"{label} not approved",
                f"{credential.review_note} Upload a clear, current copy to try again.", link="/account/credentials")
@@ -2478,6 +2533,100 @@ def review_credential(credential_id, action):
     return redirect(url_for("admin_credentials"))
 
 
+@app.route("/privacy")
+def privacy_policy():
+    return render_template("privacy.html", contact=privacy.grievance_contact(), policy_version=privacy.POLICY_VERSION,
+                           id_retention_days=privacy.ID_DOCUMENT_RETENTION.days,
+                           notification_retention_days=privacy.NOTIFICATION_RETENTION.days,
+                           audit_retention_days=privacy.AUDIT_LOG_RETENTION.days, min_age=privacy.MIN_AGE)
+
+
+@app.route("/terms")
+def terms():
+    return render_template("terms.html", contact=privacy.grievance_contact(), policy_version=privacy.POLICY_VERSION,
+                           min_age=privacy.MIN_AGE)
+
+
+@app.route("/consent", methods=["GET", "POST"])
+@login_only
+def accept_policy():
+    """Existing users accept the current privacy policy and terms before continuing."""
+    user = current_user()
+    next_url = request.values.get("next", "")
+    if not next_url.startswith("/") or next_url.startswith("//"):
+        next_url = url_for("choose_role")
+    if not privacy.needs_consent(user):
+        return redirect(next_url)
+    if request.method == "POST":
+        if request.form.get("consent") != "1":
+            flash("Tick the box to continue, or delete your account from this page.")
+            return redirect(url_for("accept_policy", next=next_url))
+        privacy.record_consent(user)
+        db.session.commit()
+        return redirect(next_url)
+    return render_template("consent.html", next_url=next_url, min_age=privacy.MIN_AGE,
+                           policy_version=privacy.POLICY_VERSION)
+
+
+@app.route("/account/privacy")
+@login_only
+def account_privacy():
+    user = current_user()
+    return render_template("account_privacy.html", user=user, blockers=privacy.deletion_blockers(user),
+                           id_retention_days=privacy.ID_DOCUMENT_RETENTION.days)
+
+
+@app.route("/account/export", methods=["POST"])
+@login_only
+def export_my_data():
+    """Download everything stored about the logged-in person (right to access)."""
+    user = current_user()
+    payload = json.dumps(privacy.export_user_data(user), indent=2, ensure_ascii=False)
+    privacy.audit("data_exported", user, "user", user.id, commit=True)
+    response = app.response_class(payload, mimetype="application/json")
+    response.headers["Content-Disposition"] = f'attachment; filename="worktap-my-data-{date.today().isoformat()}.json"'
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/account/delete", methods=["POST"])
+@login_only
+def delete_account():
+    """Erase the person's personal data and sign them out (right to erasure)."""
+    user = current_user()
+    if not user.check_password(request.form.get("password", "")):
+        flash("That password isn't right. Your account was not deleted.")
+        return redirect(url_for("account_privacy"))
+    if request.form.get("confirm", "").strip().upper() != "DELETE":
+        flash("Type DELETE to confirm. Your account was not deleted.")
+        return redirect(url_for("account_privacy"))
+    blockers = privacy.deletion_blockers(user)
+    if blockers:
+        flash("Your account can't be deleted yet: " + " ".join(blockers))
+        return redirect(url_for("account_privacy"))
+    privacy.anonymise_user(user, app.config["UPLOAD_FOLDER"])
+    db.session.commit()
+    session.clear()
+    flash("Your account has been deleted and your personal data erased.")
+    return redirect(url_for("home"))
+
+
+@app.route("/admin/audit")
+@admin_required
+def admin_audit():
+    action = request.args.get("action", "")
+    query = AuditLog.query
+    if action:
+        query = query.filter_by(action=action)
+    entries = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(200).all()
+    actions = [row[0] for row in db.session.query(AuditLog.action).distinct().order_by(AuditLog.action)]
+    users = {u.id: u for u in User.query.filter(User.id.in_(
+        {e.target_id for e in entries if e.target_type == "user"} | {e.actor_id for e in entries if e.actor_id}
+    )).all()} if entries else {}
+    return render_template("admin_audit.html", entries=entries, actions=actions, selected=action, users=users,
+                           retention_days=privacy.AUDIT_LOG_RETENTION.days)
+
+
 @app.route("/admin/uploads/<filename>")
 @admin_required
 def admin_upload(filename):
@@ -2485,7 +2634,18 @@ def admin_upload(filename):
     safe_name = secure_filename(filename)
     if safe_name != filename:
         abort(404)
-    return send_from_directory(app.config["UPLOAD_FOLDER"], filename)
+    profile = WorkerProfile.query.filter_by(id_document_filename=filename).first()
+    credential = None if profile else WorkerCredential.query.filter_by(document_filename=filename).first()
+    if profile is None and credential is None:
+        abort(404)  # only serve files that still belong to someone
+    if profile is not None:
+        privacy.audit("viewed_id_document", current_user(), "user", profile.user_id, commit=True)
+    else:
+        privacy.audit("viewed_credential_document", current_user(), "user", credential.user_id,
+                      detail=credential.credential_type, commit=True)
+    response = send_from_directory(app.config["UPLOAD_FOLDER"], filename)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/jobs/<int:job_id>/review", methods=["GET", "POST"])

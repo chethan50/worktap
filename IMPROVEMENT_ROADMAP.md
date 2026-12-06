@@ -19,7 +19,7 @@ WorkTap already does the hardest part well: two-sided hiring with OTP attendance
 | 4 | ✅ *Done 2026-12-06.* **No-show and dispute handling**: owner marks a hired worker as no-show (blocks their remaining payment, affects Show-Up score); either side can raise a dispute that reaches the admin queue | Today a job completed after its date creates a remaining payment even when nobody checked in. |
 | 5 | ✅ *Done 2026-12-06 (Alembic migrations, PostgreSQL 17 via psycopg 3, gunicorn/Waitress, Caddy HTTPS, Redis-shared rate limits, daily backups, `/healthz`, Docker Compose stack).* **PostgreSQL + Flask-Migrate**, WSGI server, HTTPS, Redis-backed rate limits, nightly backups | Moves from a local prototype to something that can safely hold real users' data. |
 | 6 | **Build Tailwind** instead of loading the CDN script, pin Lucide icons, add a Content-Security-Policy | Faster pages on 3G/4G phones and fewer supply-chain risks. |
-| 7 | **Privacy**: consent at signup, privacy policy, account deletion, ID-document retention limit (e.g. delete 30 days after verification), audit log of admin views | Required under India's DPDP Act 2023 because the app stores government IDs and locations. |
+| 7 | ✅ *Done 2026-12-06 (18+ consent with versioned policy and re-consent, privacy policy and terms, JSON data export, account deletion by anonymisation, 30-day ID/licence retention, audit log; legal text still needs a lawyer's review).* **Privacy**: consent at signup, privacy policy, account deletion, ID-document retention limit (e.g. delete 30 days after verification), audit log of admin views | Required under India's DPDP Act 2023 because the app stores government IDs and locations. |
 
 ## Phase 2 — Fit every field (1–3 months)
 

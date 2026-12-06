@@ -21,6 +21,7 @@ from app import (
     worker_reliability,
 )
 from models import Application, Job, OwnerProfile, Payment, Review, User, WorkerProfile, db
+from privacy import POLICY_VERSION as CURRENT_POLICY_VERSION
 
 
 def reset_db():
@@ -33,7 +34,8 @@ _phone_counter = [9000000000]
 
 def create_user(name, email, password="pass123", phone_verified=True):
     _phone_counter[0] += 1
-    user = User(name=name, email=email, phone=f"+91{_phone_counter[0]}", phone_verified=phone_verified)
+    user = User(name=name, email=email, phone=f"+91{_phone_counter[0]}", phone_verified=phone_verified,
+                consent_version=CURRENT_POLICY_VERSION)
     user.set_password(password)
     db.session.add(user)
     db.session.flush()
@@ -711,18 +713,18 @@ def run_hardening_tests():
         assert client.get("/logout").status_code == 405
 
         # S3/S7: password policy and non-revealing duplicate message on signup
-        short = post_with_csrf(client, "/signup", data={"name": "Shorty", "email": "short@test.com", "phone": "9811111111", "password": "abc"},
+        short = post_with_csrf(client, "/signup", data={"name": "Shorty", "email": "short@test.com", "phone": "9811111111", "password": "abc", "consent": "1"},
                                follow_redirects=True, fetch_path="/signup")
         assert b"at least 8 characters" in short.get_data()
         assert User.query.filter_by(email="short@test.com").first() is None
-        ok = post_with_csrf(client, "/signup", data={"name": "Asha", "email": "asha@test.com", "phone": "9822222222", "password": "longpassword1"},
+        ok = post_with_csrf(client, "/signup", data={"name": "Asha", "email": "asha@test.com", "phone": "9822222222", "password": "longpassword1", "consent": "1"},
                             follow_redirects=True, fetch_path="/signup")
         assert b"Account created" in ok.get_data()
         asha = User.query.filter_by(email="asha@test.com").first()
         asha.phone_verified = True
         db.session.commit()
         logout(client)
-        dup = post_with_csrf(client, "/signup", data={"name": "Asha2", "email": "asha@test.com", "phone": "9833333333", "password": "longpassword1"},
+        dup = post_with_csrf(client, "/signup", data={"name": "Asha2", "email": "asha@test.com", "phone": "9833333333", "password": "longpassword1", "consent": "1"},
                              follow_redirects=True, fetch_path="/signup")
         assert b"already registered" not in dup.get_data()
         assert b"couldn&#39;t create an account" in dup.get_data() or b"couldn't create an account" in dup.get_data()
@@ -940,16 +942,16 @@ def run_phone_and_reset_tests():
         assert mask_phone("+919876543210").endswith("3210") and "98765" not in mask_phone("+919876543210")
 
         # Signup needs a valid phone
-        no_phone = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "", "password": "longpassword1"},
+        no_phone = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "", "password": "longpassword1", "consent": "1"},
                                   fetch_path="/signup")
         assert no_phone.status_code == 400 and b"complete every field" in no_phone.get_data()
-        bad_phone = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "12345", "password": "longpassword1"},
+        bad_phone = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "12345", "password": "longpassword1", "consent": "1"},
                                    fetch_path="/signup")
         assert b"valid mobile number" in bad_phone.get_data()
         assert b'value="kiran@test.com"' in bad_phone.get_data(), "Signup form should keep typed values after an error"
 
         # Valid signup: logged in, SMS sent, but gated until verified
-        resp = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "98765 43210", "password": "longpassword1"},
+        resp = post_with_csrf(client, "/signup", data={"name": "Kiran", "email": "kiran@test.com", "phone": "98765 43210", "password": "longpassword1", "consent": "1"},
                               fetch_path="/signup")
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/verify-phone")
         kiran = User.query.filter_by(email="kiran@test.com").first()
@@ -1004,7 +1006,7 @@ def run_phone_and_reset_tests():
         logout(client)
 
         # A verified number can't be claimed by a new signup (non-revealing message)
-        dup = post_with_csrf(client, "/signup", data={"name": "Other", "email": "other@test.com", "phone": "+919876543210", "password": "longpassword1"},
+        dup = post_with_csrf(client, "/signup", data={"name": "Other", "email": "other@test.com", "phone": "+919876543210", "password": "longpassword1", "consent": "1"},
                              fetch_path="/signup")
         assert dup.status_code == 400 and b"couldn&#39;t create an account" in dup.get_data()
         assert User.query.filter_by(email="other@test.com").first() is None
@@ -1013,7 +1015,7 @@ def run_phone_and_reset_tests():
         squatter = create_user("Squatter", "squat@test.com", phone_verified=False)
         squatter.phone = "+919812345678"
         db.session.commit()
-        owner_signup = post_with_csrf(client, "/signup", data={"name": "Real Owner", "email": "real@test.com", "phone": "9812345678", "password": "longpassword1"},
+        owner_signup = post_with_csrf(client, "/signup", data={"name": "Real Owner", "email": "real@test.com", "phone": "9812345678", "password": "longpassword1", "consent": "1"},
                                       fetch_path="/signup")
         assert owner_signup.status_code == 302
         assert db.session.get(User, squatter.id).phone is None
@@ -1123,7 +1125,7 @@ def run_phone_and_reset_tests():
         original_send = app_module.notifications.send_sms
         app_module.notifications.send_sms = broken_send
         try:
-            r = post_with_csrf(client, "/signup", data={"name": "Neha", "email": "neha@test.com", "phone": "9900990099", "password": "longpassword1"},
+            r = post_with_csrf(client, "/signup", data={"name": "Neha", "email": "neha@test.com", "phone": "9900990099", "password": "longpassword1", "consent": "1"},
                                fetch_path="/signup", follow_redirects=True)
         finally:
             app_module.notifications.send_sms = original_send
@@ -1955,6 +1957,242 @@ def run_deployment_tests():
     print("ALL DEPLOYMENT TESTS PASSED SUCCESSFULLY!")
 
 
+def run_privacy_tests():
+    """Consent, policy pages, data export, account deletion, retention purge and the audit log."""
+    import json
+    from datetime import datetime as dt
+    import privacy
+    from models import AuditLog, Dispute, Notification, VerificationCode, WorkerCredential
+    from app import login_ip_limiter, login_limiter, signup_limiter
+
+    app.config["TESTING"] = True
+    uploads = app.config["UPLOAD_FOLDER"]
+    with app.app_context():
+        reset_db()
+        for limiter in (login_limiter, login_ip_limiter, signup_limiter):
+            limiter.clear()
+        client = app.test_client()
+
+        def login(email, password="pass123"):
+            logout(client)
+            return post_with_csrf(client, "/login", data={"email": email, "password": password}, fetch_path="/login")
+
+        def actions():
+            return [entry.action for entry in AuditLog.query.order_by(AuditLog.id).all()]
+
+        def make_file(name):
+            path = os.path.join(uploads, name)
+            with open(path, "wb") as handle:
+                handle.write(b"doc")
+            return path
+
+        # --- Policy pages are public; grievance contact is configurable ------------------
+        os.environ["GRIEVANCE_EMAIL"] = "grievance@worktap.test"
+        for path in ("/privacy", "/terms"):
+            resp = client.get(path)
+            assert resp.status_code == 200 and "grievance@worktap.test" in resp.get_data(as_text=True), path
+        assert "Digital Personal Data Protection Act" in client.get("/privacy").get_data(as_text=True)
+        os.environ.pop("GRIEVANCE_EMAIL")
+
+        # --- Signup requires consent and records the version ------------------------------
+        signup = {"name": "Nia", "email": "nia@test.com", "phone": "9877700001", "password": "longpassword1"}
+        resp = post_with_csrf(client, "/signup", data=signup, fetch_path="/signup")
+        assert resp.status_code == 400 and b"18 or older" in resp.get_data()
+        assert User.query.filter_by(email="nia@test.com").count() == 0
+        assert 'name="consent"' in client.get("/signup").get_data(as_text=True)
+        post_with_csrf(client, "/signup", data=dict(signup, consent="1"), fetch_path="/signup")
+        nia = User.query.filter_by(email="nia@test.com").one()
+        assert nia.consent_version == privacy.POLICY_VERSION and nia.consent_at is not None
+
+        # --- Existing users without consent are asked once, then sent back -----------------
+        legacy = create_user("Legacy", "legacy@test.com")
+        legacy.consent_version = None
+        db.session.commit()
+        login("legacy@test.com")
+        resp = client.get("/dashboard/worker")
+        assert resp.status_code == 302 and "/consent" in resp.headers["Location"]
+        assert client.get("/account/privacy").status_code == 200, "your-data page works before consenting"
+        post_with_csrf(client, "/consent", data={"next": "/dashboard/worker"}, fetch_path="/consent")
+        assert privacy.needs_consent(db.session.get(User, legacy.id)), "unticked box must not record consent"
+        resp = post_with_csrf(client, "/consent", data={"consent": "1", "next": "//evil.example/x"}, fetch_path="/consent")
+        assert resp.headers["Location"].endswith("/choose-role"), "open redirects are refused"
+        assert not privacy.needs_consent(db.session.get(User, legacy.id))
+        assert client.get("/dashboard/worker").status_code == 200
+
+        # --- Set up an owner, a worker with documents and history, and an admin ------------
+        owner = create_user("Owner P", "ownerp@test.com")
+        worker = create_user("Wren", "wren@test.com")
+        other = create_user("Otto", "otto@test.com")
+        admin = create_user("Admin P", "adminp@test.com")
+        admin.is_admin = True
+        db.session.add(OwnerProfile(user_id=owner.id, business_name="Cafe", business_type="Food", address="MG Road"))
+        id_file = "a" * 32 + ".png"
+        cred_file = "b" * 32 + ".pdf"
+        make_file(id_file)
+        make_file(cred_file)
+        profile = WorkerProfile(user_id=worker.id, bio="Barista", skills="coffee", availability="evenings",
+                                upi_id="wren@okicici", latitude=12.9, longitude=77.6, id_document_filename=id_file,
+                                verification_status="pending")
+        db.session.add(profile)
+        db.session.add(WorkerProfile(user_id=other.id, bio="b", skills="s", availability="a", upi_id="otto@okicici"))
+        db.session.add(WorkerCredential(user_id=worker.id, credential_type="fssai_food_handler",
+                                        document_filename=cred_file, status="pending"))
+        db.session.commit()
+
+        def job(title, status="open", day=1):
+            item = Job(owner_id=owner.id, title=title, description="d", category="Hospitality", pay=1000,
+                       slots_needed=1, location="Cafe", date_needed=date.today() + timedelta(days=day),
+                       start_time="10:00", end_time="18:00", status=status)
+            db.session.add(item)
+            db.session.commit()
+            return item
+
+        past = job("Last month shift", status="completed", day=-30)
+        done_app = Application(job_id=past.id, worker_id=worker.id, status="accepted", shift_stage="completed",
+                               pitch="I love coffee")
+        db.session.add(done_app)
+        db.session.flush()
+        db.session.add(Payment(job_id=past.id, application_id=done_app.id, amount=1000, payment_type="remaining",
+                               status="confirmed"))
+        db.session.add(Review(job_id=past.id, reviewer_id=worker.id, reviewee_id=owner.id, rating=5, comment="Owner P was kind"))
+        db.session.add(Review(job_id=past.id, reviewer_id=owner.id, reviewee_id=worker.id, rating=4, comment="Good"))
+        open_job = job("Weekend cover")
+        db.session.add(Application(job_id=open_job.id, worker_id=worker.id, status="pending", pitch="pick me"))
+        db.session.commit()
+
+        # --- Admin document views and reviews are audited --------------------------------
+        login("adminp@test.com")
+        resp = client.get(f"/admin/uploads/{id_file}")
+        assert resp.status_code == 200 and resp.headers["Cache-Control"] == "no-store"
+        resp.close()
+        assert client.get("/admin/uploads/" + "c" * 32 + ".png").status_code == 404, "unreferenced files aren't served"
+        post_with_csrf(client, f"/admin/verifications/{profile.id}/approve", fetch_path="/admin/verifications")
+        db.session.refresh(profile)
+        assert profile.verification_status == "verified" and profile.verified_at is not None
+        credential = WorkerCredential.query.filter_by(user_id=worker.id).one()
+        post_with_csrf(client, f"/admin/credentials/{credential.id}/approve", fetch_path="/admin/credentials")
+        assert actions() == ["viewed_id_document", "id_verification_approved", "credential_approved"]
+        viewed = AuditLog.query.filter_by(action="viewed_id_document").one()
+        assert viewed.actor_id == admin.id and viewed.target_id == worker.id and viewed.ip_address
+        html = client.get("/admin/audit").get_data(as_text=True)
+        assert "viewed id document" in html and "Wren (#" in html
+        assert "credential approved" in client.get("/admin/audit?action=credential_approved").get_data(as_text=True)
+        login("wren@test.com")
+        assert client.get("/admin/audit").status_code == 302
+
+        # --- Export: everything about me, nothing private about others -------------------
+        db.session.add(Dispute(application_id=done_app.id, raised_by_id=owner.id, against_id=worker.id,
+                               reason="other", description="Owner's private notes", status="rejected"))
+        db.session.commit()
+        resp = post_with_csrf(client, "/account/export", fetch_path="/account/privacy")
+        assert resp.status_code == 200 and "attachment" in resp.headers["Content-Disposition"]
+        data = json.loads(resp.get_data(as_text=True))
+        assert data["account"]["email"] == "wren@test.com" and data["account"]["consent"]["policy_version"]
+        assert data["worker_profile"]["upi_id"] == "wren@okicici" and data["worker_profile"]["id_document_on_file"]
+        assert {a["job_title"] for a in data["applications"]} == {"Last month shift", "Weekend cover"}
+        assert data["payments"][0]["amount"] == 1000 and data["reviews_written"][0]["comment"] == "Owner P was kind"
+        assert data["disputes"][0]["description"] is None, "the other side's dispute text isn't exported"
+        assert "data_exported" in actions()
+
+        # --- Deletion is blocked while work or money is outstanding ----------------------
+        live = job("Hired shift")
+        hired = Application(job_id=live.id, worker_id=worker.id, status="accepted")
+        db.session.add(hired)
+        db.session.commit()
+        assert "can't delete your account yet" in client.get("/account/privacy").get_data(as_text=True)
+        resp = post_with_csrf(client, "/account/delete", data={"password": "pass123", "confirm": "DELETE"},
+                              fetch_path="/account/privacy", follow_redirects=True)
+        assert b"can&#39;t be deleted yet" in resp.get_data() or b"can't be deleted yet" in resp.get_data()
+        assert db.session.get(User, worker.id).deleted_at is None
+        db.session.delete(hired)
+        live.status = "cancelled"
+        db.session.commit()
+        post_with_csrf(client, "/account/delete", data={"password": "wrong-pass", "confirm": "DELETE"}, fetch_path="/account/privacy")
+        post_with_csrf(client, "/account/delete", data={"password": "pass123", "confirm": "nope"}, fetch_path="/account/privacy")
+        assert db.session.get(User, worker.id).deleted_at is None
+
+        # --- Deletion anonymises and erases ------------------------------------------------
+        alerts_before = Notification.query.filter_by(user_id=worker.id).count()
+        assert alerts_before > 0
+        resp = post_with_csrf(client, "/account/delete", data={"password": "pass123", "confirm": "delete"}, fetch_path="/account/privacy")
+        assert resp.status_code == 302
+        gone = db.session.get(User, worker.id)
+        assert gone.deleted_at and gone.name == "Deleted user" and gone.email == f"deleted-{worker.id}@deleted.invalid"
+        assert gone.phone is None and not gone.check_password("pass123")
+        db.session.refresh(profile)
+        assert profile.bio == "" and profile.upi_id is None and profile.latitude is None and profile.id_document_filename is None
+        assert not os.path.exists(os.path.join(uploads, id_file)) and not os.path.exists(os.path.join(uploads, cred_file))
+        assert WorkerCredential.query.filter_by(user_id=worker.id).count() == 0
+        assert Notification.query.filter_by(user_id=worker.id).count() == 0
+        assert VerificationCode.query.filter_by(user_id=worker.id).count() == 0
+        statuses = {a.job.title: (a.status, a.pitch) for a in Application.query.filter_by(worker_id=worker.id)}
+        assert statuses == {"Last month shift": ("accepted", None), "Weekend cover": ("withdrawn", None)}
+        assert Payment.query.filter_by(application_id=done_app.id).one().amount == 1000, "financial records stay"
+        written = Review.query.filter_by(reviewer_id=worker.id).one()
+        assert written.rating == 5 and written.comment is None
+        assert Review.query.filter_by(reviewee_id=worker.id).one().rating == 4
+        assert "account_deleted" in actions()
+        assert client.get("/dashboard/worker").status_code == 302, "the deleted user's session ends"
+        login("wren@test.com")
+        assert client.get("/dashboard/worker").status_code == 302, "can't log back in with the old email"
+        # The phone number is free for a new account
+        logout(client)
+        post_with_csrf(client, "/signup", data={"name": "New Wren", "email": "wren2@test.com", "phone": "+919000000000",
+                                                 "password": "longpassword1", "consent": "1"}, fetch_path="/signup")
+        assert User.query.filter_by(email="wren2@test.com").count() == 1
+
+        # --- Owner deletion closes open listings ------------------------------------------
+        db.session.add(Application(job_id=open_job.id, worker_id=other.id, status="pending"))
+        db.session.commit()
+        login("ownerp@test.com")
+        post_with_csrf(client, "/account/delete", data={"password": "pass123", "confirm": "DELETE"}, fetch_path="/account/privacy")
+        db.session.refresh(open_job)
+        assert open_job.status == "cancelled"
+        assert Application.query.filter_by(job_id=open_job.id, worker_id=other.id).one().status == "rejected"
+        assert db.session.get(OwnerProfile, owner.owner_profile.id).business_name == "Deleted business"
+
+        # --- Retention purge -----------------------------------------------------------------
+        now = dt(2027, 3, 1, 12, 0)
+        keep_file, old_file, old_cred = "d" * 32 + ".png", "e" * 32 + ".png", "f" * 32 + ".png"
+        for name in (keep_file, old_file, old_cred):
+            make_file(name)
+        recent = WorkerProfile.query.filter_by(user_id=other.id).one()
+        recent.id_document_filename, recent.verification_status, recent.verified_at = keep_file, "verified", now - timedelta(days=5)
+        aged = create_user("Aged", "aged@test.com")
+        db.session.add(WorkerProfile(user_id=aged.id, bio="b", skills="s", availability="a", id_document_filename=old_file,
+                                     verification_status="verified", verified_at=now - timedelta(days=31)))
+        db.session.add(WorkerCredential(user_id=aged.id, credential_type="first_aid", document_filename=old_cred,
+                                        status="verified", reviewed_at=now - timedelta(days=40)))
+        db.session.add(VerificationCode(user_id=aged.id, purpose="verify_phone", channel="sms", destination="x",
+                                        code_hash="h", expires_at=now - timedelta(days=3)))
+        db.session.add(VerificationCode(user_id=aged.id, purpose="verify_phone", channel="sms", destination="x",
+                                        code_hash="h", expires_at=now + timedelta(minutes=5)))
+        db.session.add(Notification(user_id=aged.id, kind="k", title="old", body="b", created_at=now - timedelta(days=200)))
+        db.session.add(Notification(user_id=aged.id, kind="k", title="new", body="b", created_at=now - timedelta(days=2)))
+        db.session.add(AuditLog(action="ancient", created_at=now - timedelta(days=400)))
+        db.session.commit()
+        counts = privacy.purge_expired_data(uploads, now=now)
+        assert counts["codes"] >= 1 and VerificationCode.query.filter_by(user_id=aged.id).count() == 1, counts
+        assert {k: counts[k] for k in ("id_documents", "credential_documents", "notifications", "audit_entries")} == {
+            "id_documents": 1, "credential_documents": 1, "notifications": 1, "audit_entries": 1}, counts
+        assert not os.path.exists(os.path.join(uploads, old_file)) and not os.path.exists(os.path.join(uploads, old_cred))
+        assert os.path.exists(os.path.join(uploads, keep_file))
+        aged_profile = WorkerProfile.query.filter_by(user_id=aged.id).one()
+        assert aged_profile.id_document_filename is None and aged_profile.verification_status == "verified"
+        assert [n.title for n in Notification.query.filter_by(user_id=aged.id)] == ["new"]
+        assert "documents_purged" in actions() and "ancient" not in actions()
+        os.remove(os.path.join(uploads, keep_file))
+
+        # --- CLI commands are audited / available -------------------------------------------
+        runner = app.test_cli_runner()
+        result = runner.invoke(args=["make-admin", "aged@test.com"])
+        assert result.exit_code == 0 and "admin_granted" in actions()
+        result = runner.invoke(args=["purge-expired-data"])
+        assert result.exit_code == 0 and "id_documents: 0" in result.output
+
+    print("ALL PRIVACY TESTS PASSED SUCCESSFULLY!")
+
+
 if __name__ == "__main__":
     run_tests()
     run_hardening_tests()
@@ -1963,3 +2201,4 @@ if __name__ == "__main__":
     run_no_show_and_dispute_tests()
     run_flexible_pay_and_credential_tests()
     run_deployment_tests()
+    run_privacy_tests()

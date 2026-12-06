@@ -133,7 +133,11 @@
         <span class="grid h-6 w-6 place-items-center rounded-md bg-slate-900 font-display text-xs font-extrabold text-white">W</span>
         <p class="font-medium text-slate-600">&copy; 2026 WorkTap — urgent shifts &amp; micro-gigs, made simple.</p>
       </div>
-      <p class="text-xs text-slate-400">4-digit OTP check-ins · Non-custodial direct UPI · Verified talent</p>
+      <nav class="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs font-semibold" aria-label="Legal">
+        <a class="text-slate-500 hover:text-slate-800" href="{{ url_for('privacy_policy') }}">Privacy</a>
+        <a class="text-slate-500 hover:text-slate-800" href="{{ url_for('terms') }}">Terms</a>
+        {% if logged_in_user %}<a class="text-slate-500 hover:text-slate-800" href="{{ url_for('account_privacy') }}">Your data</a>{% endif %}
+      </nav>
     </div>
   </footer>
 

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block title %}Review our updated policy | WorkTap{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-xl py-4">
+  <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Before you continue</p>
+  <h1 class="font-display text-2xl font-extrabold text-slate-900">Please review how we handle your data</h1>
+  <p class="mt-2 text-sm text-slate-600">
+    We've published our Terms and Privacy Policy (version {{ policy_version }}). Here's what they say about your data:
+  </p>
+  <ul class="mt-3 list-disc space-y-1 pl-5 text-sm text-slate-700">
+    <li>Other users never see your phone number or email. Owners see a hired worker's UPI ID so they can pay them.</li>
+    <li>ID and licence documents are deleted {{ id_retention_days }} days after our team reviews them, and every time staff view one it's logged.</li>
+    <li>You can download or delete your data at any time.</li>
+  </ul>
+  <form method="post" class="wt-card mt-5 space-y-4 p-6">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <label class="flex items-start gap-2.5 text-sm text-slate-700">
+      <input type="checkbox" name="consent" value="1" required class="mt-0.5 h-4 w-4 shrink-0 accent-brand-600">
+      <span>I am {{ min_age }} or older and I agree to the <a class="font-bold text-brand-600 hover:underline" href="{{ url_for('terms') }}" target="_blank" rel="noopener">Terms</a> and the <a class="font-bold text-brand-600 hover:underline" href="{{ url_for('privacy_policy') }}" target="_blank" rel="noopener">Privacy Policy</a>.</span>
+    </label>
+    <div class="flex items-center justify-between gap-3">
+      <a class="text-sm font-bold text-slate-500 hover:text-rose-700" href="{{ url_for('account_privacy') }}">I don't agree: delete my account</a>
+      <button type="submit" class="rounded-xl bg-brand-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">Agree and continue</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

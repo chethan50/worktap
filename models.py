@@ -40,6 +40,12 @@ class User(db.Model):
     notify_whatsapp = db.Column(db.Boolean, nullable=False, default=False)
     notify_email = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
+    # Privacy (DPDP Act 2023): which policy version the person agreed to, and when.
+    consent_version = db.Column(db.String(20), nullable=True)
+    consent_at = db.Column(db.DateTime, nullable=True)
+    # Set when the person deletes their account; their personal data is erased then,
+    # and the row stays only so the other side's jobs/payments/reviews still add up.
+    deleted_at = db.Column(db.DateTime, nullable=True)
 
     # These relationships make user.owner_profile and user.worker_profile easy
     # to use in Python. uselist=False enforces the one-profile-per-user idea.
@@ -92,6 +98,8 @@ class WorkerProfile(db.Model):
     upi_id = db.Column(db.String(100), nullable=True)
     id_document_filename = db.Column(db.String(255), nullable=True)
     verification_status = db.Column(db.String(20), nullable=False, default="unverified")
+    # When the ID was approved; the document itself is deleted after the retention period.
+    verified_at = db.Column(db.DateTime, nullable=True)
 
     user = db.relationship("User", back_populates="worker_profile")
 
@@ -327,3 +335,20 @@ class WorkerCredential(db.Model):
     reviewed_at = db.Column(db.DateTime, nullable=True)
 
     user = db.relationship("User", backref=db.backref("credentials", lazy=True, cascade="all, delete-orphan"))
+
+
+class AuditLog(db.Model):
+    """Append-only record of sensitive actions (admins viewing IDs, reviews, deletions)."""
+
+    __tablename__ = "audit_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    actor_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)  # None = system/CLI
+    action = db.Column(db.String(50), nullable=False, index=True)
+    target_type = db.Column(db.String(30), nullable=True)
+    target_id = db.Column(db.Integer, nullable=True)
+    detail = db.Column(db.String(255), nullable=True)
+    ip_address = db.Column(db.String(45), nullable=True)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False, index=True)
+
+    actor = db.relationship("User", foreign_keys=[actor_id])

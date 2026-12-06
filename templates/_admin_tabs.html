@@ -3,6 +3,7 @@
   <a href="{{ url_for('admin_credentials') }}" class="rounded-full px-4 py-1.5 text-sm font-bold {{ 'bg-slate-900 text-white' if active == 'credentials' else 'bg-white text-slate-600 ring-1 ring-slate-200 hover:text-slate-900' }}">
     Licences{% if pending_credentials_count %} <span class="ml-1 rounded-full bg-amber-500 px-1.5 text-xs text-white">{{ pending_credentials_count }}</span>{% endif %}
   </a>
+  <a href="{{ url_for('admin_audit') }}" class="rounded-full px-4 py-1.5 text-sm font-bold {{ 'bg-slate-900 text-white' if active == 'audit' else 'bg-white text-slate-600 ring-1 ring-slate-200 hover:text-slate-900' }}">Audit log</a>
   <a href="{{ url_for('admin_disputes') }}" class="rounded-full px-4 py-1.5 text-sm font-bold {{ 'bg-slate-900 text-white' if active == 'disputes' else 'bg-white text-slate-600 ring-1 ring-slate-200 hover:text-slate-900' }}">
     Disputes{% if open_disputes_count %} <span class="ml-1 rounded-full bg-rose-600 px-1.5 text-xs text-white">{{ open_disputes_count }}</span>{% endif %}
   </a>

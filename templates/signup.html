@@ -31,6 +31,19 @@
         <span class="text-sm font-bold text-slate-700">Password</span>
         <input class="form-input" name="password" type="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters">
       </label>
+      <div class="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600 ring-1 ring-slate-200">
+        <p class="font-bold text-slate-700">How we use your details</p>
+        <ul class="mt-1 list-disc space-y-0.5 pl-4">
+          <li>Name, email and mobile: your account, sign-in codes and job alerts.</li>
+          <li>Profile, location (optional) and UPI ID: matching you with nearby work and getting you paid.</li>
+          <li>ID and licence documents (optional): checked by our team, then deleted {{ id_retention_days }} days after review.</li>
+        </ul>
+        <p class="mt-1">You can download or delete your data at any time. <a class="font-bold text-brand-600 hover:underline" href="{{ url_for('privacy_policy') }}" target="_blank" rel="noopener">Privacy Policy</a></p>
+      </div>
+      <label class="flex items-start gap-2.5 text-sm text-slate-700">
+        <input type="checkbox" name="consent" value="1" required class="mt-0.5 h-4 w-4 shrink-0 accent-brand-600">
+        <span>I am 18 or older and I agree to the <a class="font-bold text-brand-600 hover:underline" href="{{ url_for('terms') }}" target="_blank" rel="noopener">Terms</a> and the processing of my data as described in the <a class="font-bold text-brand-600 hover:underline" href="{{ url_for('privacy_policy') }}" target="_blank" rel="noopener">Privacy Policy</a>.</span>
+      </label>
       <button type="submit" class="w-full rounded-xl bg-brand-600 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700">Create free account</button>
     </form>
     <p class="border-t border-slate-100 bg-slate-50/40 px-6 py-4 text-center text-sm text-slate-600">

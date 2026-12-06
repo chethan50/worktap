@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+
+{% block title %}Privacy Policy | WorkTap{% endblock %}
+
+{#- Plain-language notice under the Digital Personal Data Protection Act, 2023.
+    Have it reviewed by a lawyer and fill in GRIEVANCE_* / DATA_FIDUCIARY_NAME before launch. -#}
+{% block content %}
+<article class="prose-policy mx-auto max-w-3xl py-4 text-sm leading-relaxed text-slate-700">
+  <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Legal</p>
+  <h1 class="font-display text-3xl font-extrabold text-slate-900">Privacy Policy</h1>
+  <p class="mt-1 text-xs text-slate-500">Version {{ policy_version }}. Operated by {{ contact.operator }} (the "data fiduciary").</p>
+
+  <div class="mt-5 rounded-xl bg-brand-50 p-4 text-slate-800 ring-1 ring-brand-100">
+    <p class="font-bold">In short</p>
+    <ul class="mt-1 list-disc space-y-1 pl-5">
+      <li>We collect only what's needed to match people with part-time work and help them get paid.</li>
+      <li>We never sell your data or show it to advertisers. Other users never see your phone number or email.</li>
+      <li>ID and licence documents are deleted {{ id_retention_days }} days after our team reviews them.</li>
+      <li>You can download your data or delete your account at any time from <a href="{{ url_for('account_privacy') }}">Your data</a>.</li>
+    </ul>
+  </div>
+
+  <h2>1. What we collect and why</h2>
+  <table>
+    <thead><tr><th>Data</th><th>Why we need it</th></tr></thead>
+    <tbody>
+      <tr><td>Name, email, mobile number, password (stored only as a secure hash)</td><td>Your account, sign-in, one-time codes, and alerts about your jobs.</td></tr>
+      <tr><td>Worker profile: bio, skills, availability, UPI ID</td><td>Showing owners why you fit a job, and letting them pay you directly.</td></tr>
+      <tr><td>Business profile: business name, type, address</td><td>Showing workers who is hiring and where.</td></tr>
+      <tr><td>Location (optional): coordinates you choose to share, job addresses</td><td>Showing workers nearby jobs and distances. You can use WorkTap without sharing your location.</td></tr>
+      <tr><td>Government ID and licences/certificates (optional uploads)</td><td>Verifying identity and qualifications, for example a driving licence for delivery jobs.</td></tr>
+      <tr><td>Jobs, applications, check-in codes, attendance, payment status, ratings, reviews, disputes</td><td>Running hires and payments, keeping everyone accountable, and resolving problems.</td></tr>
+      <tr><td>IP address and sign-in attempts</td><td>Security: rate limits, fraud prevention and the audit log.</td></tr>
+    </tbody>
+  </table>
+  <p>We use one essential cookie that keeps you signed in. We don't use advertising or analytics cookies.</p>
+
+  <h2>2. Who sees your data</h2>
+  <ul>
+    <li><strong>Other users:</strong> an owner sees an applicant's name, ratings, reliability score and which documents are verified (never the documents themselves). Once a worker is hired, the owner sees the worker's UPI ID so they can pay. Workers see the owner's name, ratings and job location.</li>
+    <li><strong>WorkTap's team:</strong> a small number of reviewers see uploaded documents to verify them, and dispute details to resolve them. Every time they open a document, the access is recorded in an audit log.</li>
+    <li><strong>Service providers that process data for us:</strong> SMS, WhatsApp and email providers (to send codes and alerts), hosting and backup storage, and OpenStreetMap's Nominatim service (to turn addresses into map locations; it receives the address text, not your identity).</li>
+    <li><strong>Authorities:</strong> only when the law requires it.</li>
+  </ul>
+  <p>WorkTap never holds or moves your money. UPI payments go directly between owner and worker.</p>
+
+  <h2>3. How long we keep it</h2>
+  <ul>
+    <li>ID and licence documents: deleted {{ id_retention_days }} days after they're approved, and straight away if they're rejected or you delete your account. We keep only the result ("verified") and any licence number and expiry date.</li>
+    <li>Sign-in codes: deleted a day after they expire.</li>
+    <li>Alerts: deleted after {{ notification_retention_days }} days.</li>
+    <li>Audit log entries: {{ audit_retention_days }} days.</li>
+    <li>Your account and profile: until you delete your account.</li>
+    <li>Backups: kept for up to 14 days, then overwritten.</li>
+  </ul>
+
+  <h2>4. Your rights</h2>
+  <p>Under the Digital Personal Data Protection Act, 2023 you can:</p>
+  <ul>
+    <li><strong>Access your data:</strong> download a copy from <a href="{{ url_for('account_privacy') }}">Your data</a>.</li>
+    <li><strong>Correct it:</strong> edit your profile or change your number in the app, or ask us.</li>
+    <li><strong>Erase it and withdraw consent:</strong> delete your account from <a href="{{ url_for('account_privacy') }}">Your data</a>. We erase your name, contact details, profile, documents and alerts. Records of completed jobs and payments stay, but without your identity, so the other party's history and our legally required records still add up.</li>
+    <li><strong>Nominate someone</strong> to exercise these rights if you die or can't act. Write to our Grievance Officer.</li>
+    <li><strong>Complain:</strong> contact our Grievance Officer. If you aren't satisfied with our answer, you can complain to the Data Protection Board of India.</li>
+  </ul>
+
+  <h2>5. Age</h2>
+  <p>WorkTap is for people aged {{ min_age }} or over. We don't knowingly collect data from children.</p>
+
+  <h2>6. Security</h2>
+  <p>We use HTTPS, hashed passwords, one-time codes with attempt limits, access controls for documents, an audit log of staff access, and encrypted backups. If a breach affects your data, we will tell you and the Data Protection Board as the law requires.</p>
+
+  <h2>7. Grievance Officer</h2>
+  <p>
+    {{ contact.name }}<br>
+    Email: <a href="mailto:{{ contact.email }}">{{ contact.email }}</a>
+    {% if contact.address %}<br>{{ contact.address }}{% endif %}
+  </p>
+  <p>We reply within 30 days at most.</p>
+
+  <h2>8. Changes</h2>
+  <p>If we change this policy in a way that matters, we'll ask you to review and accept it the next time you use WorkTap.</p>
+</article>
+{% endblock %}

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}Terms of Use | WorkTap{% endblock %}
+
+{#- Starting point only: have it reviewed by a lawyer before launch. -#}
+{% block content %}
+<article class="prose-policy mx-auto max-w-3xl py-4 text-sm leading-relaxed text-slate-700">
+  <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Legal</p>
+  <h1 class="font-display text-3xl font-extrabold text-slate-900">Terms of Use</h1>
+  <p class="mt-1 text-xs text-slate-500">Version {{ policy_version }}. Operated by {{ contact.operator }}.</p>
+
+  <h2>1. What WorkTap is</h2>
+  <p>WorkTap is a marketplace that connects people who need short-term help ("owners") with people who want part-time work ("workers"). The agreement to do a job, and the payment for it, is between the owner and the worker. WorkTap is not the employer of either side, and it never holds or transfers money.</p>
+
+  <h2>2. Who can use it</h2>
+  <ul>
+    <li>You must be {{ min_age }} or older and able to enter a contract under Indian law.</li>
+    <li>Use your real name and your own mobile number, and keep your password secret.</li>
+    <li>Upload only genuine documents that belong to you. Faking an ID or licence gets the account closed, and may be reported.</li>
+  </ul>
+
+  <h2>3. Owners agree to</h2>
+  <ul>
+    <li>Post real jobs that are legal and safe, and describe them accurately, including pay, hours, location and any licence needed.</li>
+    <li>Not post hazardous work without proper safety measures, and follow labour law, including minimum wage where it applies.</li>
+    <li>Pay hired workers the agreed amount by UPI: the advance, then the remainder for work done, plus any agreed overtime.</li>
+    <li>Record attendance honestly. Marking someone a no-show who actually turned up is a serious breach.</li>
+  </ul>
+
+  <h2>4. Workers agree to</h2>
+  <ul>
+    <li>Apply only for jobs you can do and hold the licences they need, turn up on time, and do the work as described.</li>
+    <li>Withdraw early if your plans change, so the owner can find someone else.</li>
+  </ul>
+
+  <h2>5. Everyone agrees not to</h2>
+  <ul>
+    <li>Harass, discriminate against or endanger anyone, or ask for or offer illegal work.</li>
+    <li>Take payments or contact details off-platform to get around reviews or disputes, or post false reviews.</li>
+    <li>Scrape, overload or break into the service.</li>
+  </ul>
+
+  <h2>6. Problems and disputes</h2>
+  <p>Use <strong>Report a problem</strong> on the hire within 14 days. WorkTap's team will review the records and decide on attendance and payment status; both sides see the decision. If you feel unsafe, leave and call 112 first.</p>
+
+  <h2>7. Suspension</h2>
+  <p>We may limit or close accounts that break these terms, put others at risk, or show signs of fraud. You can delete your account at any time from <a href="{{ url_for('account_privacy') }}">Your data</a>.</p>
+
+  <h2>8. Liability</h2>
+  <p>WorkTap provides the platform "as is". To the extent the law allows, we aren't liable for the conduct of owners or workers, or for jobs, payments and losses between them. Nothing here limits rights you have under Indian consumer or labour law.</p>
+
+  <h2>9. Privacy</h2>
+  <p>How we handle personal data is explained in the <a href="{{ url_for('privacy_policy') }}">Privacy Policy</a>.</p>
+
+  <h2>10. Contact and governing law</h2>
+  <p>Questions: <a href="mailto:{{ contact.email }}">{{ contact.email }}</a>. These terms are governed by the laws of India.</p>
+</article>
+{% endblock %}
