@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import dispute_chips, stars_display, status_badge, category_badge, verified_badge, job_mode_badge, urgent_badge, remote_badge, shift_stage_badge, reliability_badge, payment_status_badge, upi_disclaimer %}
+{% from "_macros.html" import job_requirements, dispute_chips, stars_display, status_badge, category_badge, verified_badge, job_mode_badge, urgent_badge, remote_badge, shift_stage_badge, reliability_badge, payment_status_badge, upi_disclaimer %}
 
 {% block title %}Hirer Dashboard | WorkTap{% endblock %}
 
@@ -56,10 +56,17 @@
           <p class="mt-1 text-xs font-medium text-slate-500 sm:text-sm">
             {{ job.location }} · {{ job.date_needed }} · {{ job.duration }}
           </p>
+          {{ job_requirements(job) }}
         </div>
         <div class="text-left sm:text-right shrink-0">
+          {% if job.pay_type != 'fixed' and job.pay_rate %}
+          <p class="text-[11px] font-bold uppercase tracking-wide text-emerald-700">Pay rate</p>
+          <p class="font-display text-2xl font-extrabold text-emerald-700">₹{{ job.pay_rate|inr }}<span class="text-sm">/{{ unit_label(job) }}</span></p>
+          <p class="text-[11px] font-semibold text-slate-500">≈ ₹{{ job.pay|inr }} per person{% if job.overtime_multiplier %} · OT {{ format_units(job.overtime_multiplier) }}×{% endif %}</p>
+          {% else %}
           <p class="text-[11px] font-bold uppercase tracking-wide text-emerald-700">Pay per slot</p>
           <p class="font-display text-2xl font-extrabold text-emerald-700">₹{{ job.pay|inr }}</p>
+          {% endif %}
         </div>
       </div>
 
@@ -81,13 +88,10 @@
         <div class="flex flex-wrap items-center gap-2.5">
           {% set unsettled = accepted_apps|rejectattr('shift_stage', 'in', ['completed', 'no_show'])|list %}
           {% if job.status in ['open', 'filled'] and accepted_apps and not unsettled %}
-          <form action="{{ url_for('complete_job', job_id=job.id) }}" method="post">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit" class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 sm:text-sm">
-              <i data-lucide="check-circle" class="h-4 w-4"></i>
-              {% if all_attendance_verified %}Complete &amp; Release Remaining 70% UPI{% else %}Mark as Completed{% endif %}
-            </button>
-          </form>
+          <a href="{{ url_for('complete_job', job_id=job.id) }}" class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 sm:text-sm">
+            <i data-lucide="check-circle" class="h-4 w-4"></i>
+            Complete &amp; settle pay
+          </a>
           {% elif job.status in ['open', 'filled'] and unsettled and job.date_needed <= today %}
           <span class="rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-800 ring-1 ring-amber-200">Settle attendance below to complete</span>
           {% endif %}
@@ -125,6 +129,12 @@
             <span class="font-bold text-slate-900">{{ application.worker.name }}</span>
             {{ verified_badge(application.worker.worker_profile) }}
             {{ reliability_badge(applicant_reliability.get(application.worker_id)) }}
+            {% for key in job_required_credentials(job) %}
+            {% set cred_status = applicant_credentials.get(application.worker_id, {}).get(key) %}
+            <span class="cred-chip {{ 'cred-verified' if cred_status == 'verified' else 'cred-pending' if cred_status == 'pending' else 'cred-missing' }}" title="{{ credential_label(key) }}">
+              {{ '✓ ' if cred_status == 'verified' }}{{ credential_label(key, short=True) }}{{ ' · in review' if cred_status == 'pending' }}{{ ' · missing' if not cred_status }}
+            </span>
+            {% endfor %}
             <span class="inline-flex items-center">{{ stars_display(applicant_ratings.get(application.worker_id)) }}</span>
           </div>
 

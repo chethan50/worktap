@@ -83,6 +83,22 @@ done, misconduct, payment disagreements). The other person and all admins are no
 disputes at `/admin/disputes` with a written note both sides see. Upholding a contested no-show restores
 attendance and creates the advance and remaining payment records.
 
+## Pay types and field requirements
+
+Owners choose how a job pays: **fixed** per shift/task, **per hour** (optionally 1.5× or 2× beyond the
+expected hours), **per day**, or **per piece** (they name the unit: delivery, page, client…). For rate-based
+jobs the form shows a live per-person estimate; the 30% advance is taken from that estimate.
+
+When completing a job, the owner enters the actual hours/units each attended worker did and an optional
+tip. The remaining payment is `max(0, earned − advance) + tip`, and the worker's notification shows the
+breakdown. A plain POST to `/jobs/<id>/complete` settles at the estimate with no tip.
+
+Each category (see `fields.py`) has a suggested pay type, extra details the owner fills in (subject and class
+for tutoring, vehicle for delivery, care setting for healthcare…) and licences to pre-tick. Workers upload
+licences and certificates at `/account/credentials`; admins approve or reject them at `/admin/credentials`
+(rejected files are deleted). A worker can apply once the required documents are uploaded; owners see
+each applicant's documents as verified, in review or missing.
+
 ## Admin access
 
 Admins review worker ID documents at `/admin/verifications`. Sign up normally, then grant

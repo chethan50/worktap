@@ -112,7 +112,18 @@ class Job(db.Model):
     is_remote = db.Column(db.Boolean, nullable=False, default=False)
     # A readable value such as "Half day" or "3 days" from the posting form.
     duration = db.Column(db.String(50), nullable=False, default="Not specified")
+    # Estimated pay per worker in rupees. For fixed jobs this is the agreed amount;
+    # for hourly/daily/per-unit jobs it is pay_rate × estimated_units, and the real
+    # amount is settled at completion from the units actually worked.
     pay = db.Column(db.Integer, nullable=False)
+    pay_type = db.Column(db.String(20), nullable=False, default="fixed")  # fixed, hourly, daily, per_unit
+    pay_rate = db.Column(db.Integer, nullable=True)
+    pay_unit = db.Column(db.String(30), nullable=True)  # e.g. "delivery" for per-unit jobs
+    estimated_units = db.Column(db.Float, nullable=True)
+    overtime_multiplier = db.Column(db.Float, nullable=True)  # hourly only, e.g. 1.5
+    # Field-specific extras (JSON, e.g. {"subject": "Maths"}) and required credential keys (comma-separated).
+    details = db.Column(db.Text, nullable=True)
+    required_credentials = db.Column(db.String(255), nullable=True)
     slots_needed = db.Column(db.Integer, nullable=False)
     slots_filled = db.Column(db.Integer, nullable=False, default=0)
     location = db.Column(db.String(255), nullable=False)
@@ -157,6 +168,10 @@ class Application(db.Model):
     # How attendance was settled: "otp" (Start + End codes) or "owner" (owner confirmed by hand).
     attendance_method = db.Column(db.String(10), nullable=True)
     no_show_marked_at = db.Column(db.DateTime, nullable=True)
+    # Pay settled when the job is completed: units actually worked, resulting amount, and any tip.
+    actual_units = db.Column(db.Float, nullable=True)
+    final_amount = db.Column(db.Integer, nullable=True)
+    tip_amount = db.Column(db.Integer, nullable=False, default=0)
     # Wrong OTP guesses; check-in locks at MAX_OTP_ATTEMPTS until the owner issues new codes.
     otp_failed_attempts = db.Column(db.Integer, nullable=False, default=0)
     # Set once the "your shift starts soon" reminder has gone out.
@@ -292,3 +307,23 @@ class Dispute(db.Model):
     raised_by = db.relationship("User", foreign_keys=[raised_by_id])
     against = db.relationship("User", foreign_keys=[against_id])
     resolved_by = db.relationship("User", foreign_keys=[resolved_by_id])
+
+
+class WorkerCredential(db.Model):
+    """A licence or certificate a worker uploaded, checked by an admin."""
+
+    __tablename__ = "worker_credentials"
+    __table_args__ = (db.UniqueConstraint("user_id", "credential_type", name="unique_worker_credential"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    credential_type = db.Column(db.String(40), nullable=False)
+    document_filename = db.Column(db.String(255), nullable=True)
+    reference = db.Column(db.String(60), nullable=True)  # e.g. licence number
+    expires_on = db.Column(db.Date, nullable=True)
+    status = db.Column(db.String(20), nullable=False, default="pending")  # pending, verified, rejected
+    review_note = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+
+    user = db.relationship("User", backref=db.backref("credentials", lazy=True, cascade="all, delete-orphan"))

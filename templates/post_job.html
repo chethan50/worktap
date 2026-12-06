@@ -154,6 +154,45 @@
             placeholder="Describe duties, timing, dress code, or deliverables..."
           ></textarea>
         </label>
+
+        <!-- Field-specific details & required credentials (shown for the chosen category) -->
+        <div id="field-extras" class="space-y-4">
+          {% for category, profile in field_profiles.items() %}
+          {% if profile.details %}
+          <div class="field-detail-group hidden grid gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 sm:grid-cols-2" data-field-category="{{ category }}">
+            <p class="text-xs font-bold uppercase tracking-wide text-slate-500 sm:col-span-2">{{ category }} details</p>
+            {% for name, label, kind, options, required in profile.details %}
+            <label class="block">
+              <span class="text-sm font-bold text-slate-700">{{ label }}{% if required %} <span class="text-rose-500">*</span>{% endif %}</span>
+              {% if kind == 'select' %}
+              <select class="form-input" name="detail_{{ name }}" data-required="{{ 1 if required else 0 }}" disabled>
+                <option value="">Choose…</option>
+                {% for option in options %}<option>{{ option }}</option>{% endfor %}
+              </select>
+              {% else %}
+              <input class="form-input" name="detail_{{ name }}" maxlength="120" placeholder="{{ options }}" data-required="{{ 1 if required else 0 }}" disabled>
+              {% endif %}
+            </label>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% endfor %}
+
+          <details id="credentials-box" class="rounded-xl border border-slate-200 p-4">
+            <summary class="cursor-pointer text-sm font-bold text-slate-700">
+              Required licences &amp; certificates <span id="credentials-count" class="ml-1 text-xs font-semibold text-slate-500">(none)</span>
+            </summary>
+            <p class="mt-2 text-xs text-slate-500">Only workers who have uploaded these can apply. We pre-tick what's usual for the category; change it as you need.</p>
+            <div class="mt-3 grid gap-2 sm:grid-cols-2">
+              {% for key, info in credential_types.items() %}
+              <label class="flex items-start gap-2 text-sm text-slate-700">
+                <input type="checkbox" name="required_credentials" value="{{ key }}" class="mt-0.5 accent-brand-600 credential-checkbox">
+                <span>{{ info.label }}</span>
+              </label>
+              {% endfor %}
+            </div>
+          </details>
+        </div>
       </div>
 
       <!-- SECTION 3: Compensation & Schedule -->
@@ -164,10 +203,48 @@
         </div>
 
         <div class="grid gap-4 sm:grid-cols-2">
-          <label class="block">
-            <span class="text-sm font-bold text-slate-700">Pay per person (₹) <span class="text-rose-500">*</span></span>
-            <input class="form-input" name="pay" type="number" min="0" required placeholder="e.g. 1000">
-          </label>
+          <div class="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 sm:col-span-2" id="pay-section">
+            <label class="block">
+              <span class="text-sm font-bold text-slate-700">How does this job pay? <span class="text-rose-500">*</span></span>
+              <select id="pay-type" class="form-input" name="pay_type">
+                {% for key, info in pay_types.items() %}
+                <option value="{{ key }}">{{ info.label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <div id="pay-fixed-group">
+              <label class="block">
+                <span class="text-sm font-bold text-slate-700">Pay per person (₹) <span class="text-rose-500">*</span></span>
+                <input id="pay-fixed-input" class="form-input" name="pay" type="number" min="0" required placeholder="e.g. 1000">
+              </label>
+            </div>
+            <div id="pay-rate-group" class="hidden grid gap-3 sm:grid-cols-3">
+              <label class="block">
+                <span class="text-sm font-bold text-slate-700">Rate (₹) <span class="text-rose-500">*</span></span>
+                <input id="pay-rate-input" class="form-input" name="pay_rate" type="number" min="1" placeholder="e.g. 150" disabled>
+              </label>
+              <label class="block" id="pay-unit-group">
+                <span class="text-sm font-bold text-slate-700">Paid per <span class="text-rose-500">*</span></span>
+                <input id="pay-unit-input" class="form-input" name="pay_unit" maxlength="30" placeholder="e.g. delivery, item, page" disabled>
+              </label>
+              <label class="block">
+                <span class="text-sm font-bold text-slate-700" id="units-label">Expected hours <span class="text-rose-500">*</span></span>
+                <input id="units-input" class="form-input" name="estimated_units" type="number" min="0.5" step="0.5" placeholder="e.g. 8" disabled>
+              </label>
+              <label class="block" id="overtime-group">
+                <span class="text-sm font-bold text-slate-700">Overtime beyond expected hours</span>
+                <select id="overtime-input" class="form-input" name="overtime_multiplier" disabled>
+                  <option value="">Same rate</option>
+                  <option value="1.5">1.5× rate</option>
+                  <option value="2.0">2× rate</option>
+                </select>
+              </label>
+              <p class="rounded-lg bg-white px-3 py-2 text-sm text-slate-700 ring-1 ring-slate-200 sm:col-span-3" aria-live="polite">
+                Estimated pay per person: <span id="pay-estimate" class="font-extrabold text-emerald-700">—</span>
+                <span class="block text-xs text-slate-500">The 30% advance uses this estimate. You'll enter the actual hours/units (and any tip) when you complete the job.</span>
+              </p>
+            </div>
+          </div>
 
           <label class="block">
             <span class="text-sm font-bold text-slate-700">Slots needed <span class="text-rose-500">*</span></span>
@@ -955,5 +1032,98 @@
   });
 })();
 if (typeof lucide !== 'undefined') lucide.createIcons();
+</script>
+<script>
+(function () {
+  const PROFILES = {{ field_profiles|tojson }};
+  const PAY_TYPES = {{ pay_types|tojson }};
+  const payType = document.getElementById('pay-type');
+  const fixedGroup = document.getElementById('pay-fixed-group');
+  const fixedInput = document.getElementById('pay-fixed-input');
+  const rateGroup = document.getElementById('pay-rate-group');
+  const rateInput = document.getElementById('pay-rate-input');
+  const unitGroup = document.getElementById('pay-unit-group');
+  const unitInput = document.getElementById('pay-unit-input');
+  const unitsInput = document.getElementById('units-input');
+  const unitsLabel = document.getElementById('units-label');
+  const overtimeGroup = document.getElementById('overtime-group');
+  const overtimeInput = document.getElementById('overtime-input');
+  const estimate = document.getElementById('pay-estimate');
+  const categoryInput = document.getElementById('category-input');
+  const credentialBoxes = Array.from(document.querySelectorAll('.credential-checkbox'));
+  const credentialCount = document.getElementById('credentials-count');
+  let payTouched = false, credentialsTouched = false, lastCategory = null;
+
+  function unitName() {
+    if (payType.value === 'per_unit') return (unitInput.value.trim() || 'unit');
+    return PAY_TYPES[payType.value].unit || 'unit';
+  }
+
+  function plural(unit) {
+    if (unit.endsWith('s')) return unit;
+    if (/[^aeiou]y$/.test(unit)) return unit.slice(0, -1) + 'ies';
+    if (/(x|ch|sh)$/.test(unit)) return unit + 'es';
+    return unit + 's';
+  }
+
+  function updatePay() {
+    const fixed = payType.value === 'fixed';
+    fixedGroup.classList.toggle('hidden', !fixed);
+    fixedInput.disabled = !fixed; fixedInput.required = fixed;
+    rateGroup.classList.toggle('hidden', fixed);
+    [rateInput, unitsInput].forEach(el => { el.disabled = fixed; el.required = !fixed; });
+    const perUnit = payType.value === 'per_unit';
+    unitGroup.classList.toggle('hidden', !perUnit);
+    unitInput.disabled = !perUnit; unitInput.required = perUnit;
+    const hourly = payType.value === 'hourly';
+    overtimeGroup.classList.toggle('hidden', !hourly);
+    overtimeInput.disabled = !hourly;
+    unitsLabel.firstChild.textContent = 'Expected ' + plural(unitName()) + ' ';
+    const rate = parseFloat(rateInput.value), units = parseFloat(unitsInput.value);
+    estimate.textContent = (rate > 0 && units > 0)
+      ? '₹' + Math.round(rate * units).toLocaleString('en-IN') + ' (₹' + rate.toLocaleString('en-IN') + ' × ' + units + ' ' + plural(unitName()) + ')'
+      : '—';
+  }
+
+  function updateCredentialCount() {
+    const n = credentialBoxes.filter(box => box.checked).length;
+    credentialCount.textContent = n ? '(' + n + ' required)' : '(none)';
+  }
+
+  function applyCategory(category) {
+    const profile = PROFILES[category];
+    document.querySelectorAll('.field-detail-group').forEach(group => {
+      const active = group.dataset.fieldCategory === category;
+      group.classList.toggle('hidden', !active);
+      group.querySelectorAll('input, select').forEach(el => {
+        el.disabled = !active;
+        el.required = active && el.dataset.required === '1';
+      });
+    });
+    if (!profile) return;
+    if (!payTouched) {
+      payType.value = profile.pay_type || 'fixed';
+      if (profile.unit && !unitInput.value) unitInput.value = profile.unit;
+      updatePay();
+    }
+    if (!credentialsTouched) {
+      credentialBoxes.forEach(box => { box.checked = (profile.credentials || []).includes(box.value); });
+      updateCredentialCount();
+      if ((profile.credentials || []).length) document.getElementById('credentials-box').open = true;
+    }
+  }
+
+  payType.addEventListener('change', () => { payTouched = true; updatePay(); });
+  [rateInput, unitsInput, unitInput].forEach(el => el.addEventListener('input', updatePay));
+  credentialBoxes.forEach(box => box.addEventListener('change', () => { credentialsTouched = true; updateCredentialCount(); }));
+  // The category combobox sets its value from several places (typing, suggestions, pills),
+  // so watch the value rather than relying on one event.
+  setInterval(() => {
+    const category = categoryInput.value.trim();
+    if (category !== lastCategory) { lastCategory = category; applyCategory(category); }
+  }, 300);
+  updatePay();
+  updateCredentialCount();
+})();
 </script>
 {% endblock %}

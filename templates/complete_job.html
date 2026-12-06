@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block title %}Complete job | WorkTap{% endblock %}
+
+{% block content %}
+{% set flexible = job.pay_type != 'fixed' and job.pay_rate %}
+<section class="mx-auto max-w-2xl py-4">
+  <p class="text-xs font-bold uppercase tracking-widest text-emerald-700">Complete &amp; settle pay</p>
+  <h1 class="font-display text-2xl font-extrabold text-slate-900">{{ job.title }}</h1>
+  <p class="mt-1 text-sm text-slate-500">
+    {{ job.date_needed.strftime('%a %d %b %Y') }} · {{ job.location or 'Remote' }} ·
+    {% if flexible %}
+      ₹{{ job.pay_rate|inr }}/{{ unit_label(job) }}, expected {{ format_units(job.estimated_units) }} {{ unit_label(job, plural=True) }}
+      {% if job.overtime_multiplier %}(overtime {{ format_units(job.overtime_multiplier) }}×){% endif %}
+    {% else %}
+      ₹{{ job.pay|inr }} per person
+    {% endif %}
+  </p>
+
+  <form method="post" class="wt-card mt-5 space-y-4 p-6" id="settle-form"
+        data-pay-type="{{ job.pay_type }}" data-rate="{{ job.pay_rate or 0 }}" data-fixed="{{ job.pay }}"
+        data-estimate="{{ job.estimated_units or 0 }}" data-overtime="{{ job.overtime_multiplier or 0 }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if not attended %}
+    <p class="text-sm text-slate-600">Nobody you hired attended, so no remaining payments are due. Completing closes the job.</p>
+    {% endif %}
+    {% for application in attended %}
+    {% set advance = advances.get(application.id) %}
+    <div class="settle-row rounded-xl border border-slate-200 p-4" data-advance="{{ advance.amount if advance else 0 }}">
+      <div class="flex items-center justify-between gap-2">
+        <p class="font-bold text-slate-900">{{ application.worker.name }}</p>
+        <span class="text-xs font-semibold text-slate-500">
+          {{ 'OTP verified' if application.attendance_method == 'otp' else 'Attendance confirmed' }}
+        </span>
+      </div>
+      <div class="mt-3 grid gap-3 sm:grid-cols-2">
+        {% if flexible %}
+        <label class="block">
+          <span class="text-sm font-bold text-slate-700">Actual {{ unit_label(job, plural=True) }}</span>
+          <input class="form-input settle-units" name="units_{{ application.id }}" type="number" min="0" max="10000" step="0.25"
+                 value="{{ format_units(job.estimated_units) }}" required>
+        </label>
+        {% endif %}
+        <label class="block">
+          <span class="text-sm font-bold text-slate-700">Tip (optional, ₹)</span>
+          <input class="form-input settle-tip" name="tip_{{ application.id }}" type="number" min="0" max="50000" value="0">
+        </label>
+      </div>
+      <p class="mt-3 text-sm text-slate-700" aria-live="polite">
+        Earned <span class="settle-earned font-bold">₹{{ job.pay|inr }}</span>
+        − advance ₹{{ (advance.amount if advance else 0)|inr }}
+        + tip <span class="settle-tip-out">₹0</span>
+        = <span class="settle-due font-extrabold text-emerald-700">—</span> remaining by UPI
+      </p>
+    </div>
+    {% endfor %}
+    {% if no_shows %}
+    <p class="text-xs text-slate-500">No pay due for no-shows: {{ no_shows|map(attribute='worker.name')|join(', ') }}.</p>
+    {% endif %}
+    <div class="flex items-center justify-between gap-3">
+      <a class="text-sm font-bold text-slate-500 hover:text-slate-700" href="{{ url_for('owner_dashboard') }}">Back</a>
+      <button type="submit" class="rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700">Complete job</button>
+    </div>
+  </form>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const form = document.getElementById('settle-form');
+  const d = form.dataset;
+  const rate = parseFloat(d.rate), estimate = parseFloat(d.estimate), overtime = parseFloat(d.overtime);
+  const inr = n => '₹' + Math.round(n).toLocaleString('en-IN');
+  function earned(units) {
+    if (d.payType === 'fixed' || !rate) return parseFloat(d.fixed);
+    if (d.payType === 'hourly' && overtime && estimate) {
+      return Math.min(units, estimate) * rate + Math.max(0, units - estimate) * rate * overtime;
+    }
+    return units * rate;
+  }
+  function update() {
+    form.querySelectorAll('.settle-row').forEach(row => {
+      const unitsInput = row.querySelector('.settle-units');
+      const units = unitsInput ? Math.max(0, parseFloat(unitsInput.value) || 0) : 0;
+      const tip = Math.max(0, parseInt(row.querySelector('.settle-tip').value, 10) || 0);
+      const pay = Math.round(earned(units));
+      row.querySelector('.settle-earned').textContent = inr(pay);
+      row.querySelector('.settle-tip-out').textContent = inr(tip);
+      row.querySelector('.settle-due').textContent = inr(Math.max(0, pay - parseFloat(row.dataset.advance)) + tip);
+    });
+  }
+  form.addEventListener('input', update);
+  update();
+})();
+</script>
+{% endblock %}

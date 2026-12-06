@@ -612,3 +612,12 @@ input[type="radio"]:focus-visible {
   .pay-amount { font-size: 1.45rem; }
   .job-group-header { flex-wrap: wrap; }
 }
+
+/* Field requirements & flexible pay */
+.pay-unit { font-size: .8rem; font-weight: 700; color: #047857; }
+.detail-chip { display: inline-flex; align-items: center; gap: .25rem; border-radius: .5rem; padding: .15rem .55rem; font-size: .7rem; font-weight: 600; background: #f8fafc; color: #334155; border: 1px solid #e2e8f0; }
+.cred-chip { display: inline-flex; align-items: center; gap: .25rem; border-radius: 9999px; padding: .125rem .6rem; font-size: .7rem; font-weight: 700; white-space: nowrap; }
+.cred-required { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; }
+.cred-verified { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
+.cred-pending { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+.cred-missing { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }

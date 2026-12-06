@@ -40,10 +40,40 @@
 <span class="payment-status-badge payment-status-{{ status }}">{{ status }}</span>
 {% endmacro %}
 
-{% macro pay_display(amount) %}
+{% macro pay_display(amount, job=None) %}
+{% if job and job.pay_type != 'fixed' and job.pay_rate %}
+<div>
+  <span class="pay-currency">₹</span><span class="pay-amount">{{ job.pay_rate|inr }}</span><span class="pay-unit">/{{ unit_label(job) }}</span>
+  <span class="block text-[11px] font-semibold text-slate-500">≈ ₹{{ amount|inr }} for {{ format_units(job.estimated_units) }} {{ unit_label(job, plural=True) }}{% if job.overtime_multiplier %} · OT {{ format_units(job.overtime_multiplier) }}×{% endif %}</span>
+</div>
+{% else %}
 <div>
   <span class="pay-currency">₹</span><span class="pay-amount">{{ amount|inr }}</span>
 </div>
+{% endif %}
+{% endmacro %}
+
+{% macro job_requirements(job, held=None) %}
+{% set details = job_detail_items(job) %}
+{% set required = job_required_credentials(job) %}
+{% if details or required %}
+<div class="mt-3 flex flex-wrap gap-1.5">
+  {% for label, value in details %}
+  <span class="detail-chip" title="{{ label }}"><span class="text-slate-400">{{ label }}:</span> {{ value }}</span>
+  {% endfor %}
+  {% for key in required %}
+  {% if held is none %}
+  <span class="cred-chip cred-required" title="{{ credential_label(key) }}">Needs {{ credential_label(key, short=True) }}</span>
+  {% elif held.get(key) == 'verified' %}
+  <span class="cred-chip cred-verified" title="{{ credential_label(key) }}">✓ {{ credential_label(key, short=True) }}</span>
+  {% elif held.get(key) == 'pending' %}
+  <span class="cred-chip cred-pending" title="{{ credential_label(key) }} (in review)">{{ credential_label(key, short=True) }} · in review</span>
+  {% else %}
+  <span class="cred-chip cred-missing" title="{{ credential_label(key) }}">Needs {{ credential_label(key, short=True) }}</span>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
 {% endmacro %}
 
 {% macro verified_badge(worker_profile) %}

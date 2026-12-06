@@ -25,11 +25,12 @@ from sqlalchemy import text, update
 from werkzeug.utils import secure_filename
 
 import alerts
+import fields
 import notifications
 from alerts import notify
 from models import (
-    Application, Dispute, Job, Notification, OwnerProfile, Payment, Review, User, VerificationCode, WorkerProfile, db,
-    utc_now,
+    Application, Dispute, Job, Notification, OwnerProfile, Payment, Review, User, VerificationCode, WorkerCredential,
+    WorkerProfile, db, utc_now,
 )
 
 load_dotenv()
@@ -112,6 +113,16 @@ DISPUTE_REASONS = {
 }
 DISPUTE_REASON_LABELS = {key: label for options in DISPUTE_REASONS.values() for key, label in options}
 app.jinja_env.globals["dispute_reason_labels"] = DISPUTE_REASON_LABELS
+app.jinja_env.globals.update(
+    pay_types=fields.PAY_TYPES,
+    credential_types=fields.CREDENTIAL_TYPES,
+    field_profiles=fields.FIELD_PROFILES,
+    credential_label=fields.credential_label,
+    job_detail_items=fields.detail_items,
+    job_required_credentials=fields.required_credentials,
+    unit_label=fields.unit_label,
+    format_units=fields.format_units,
+)
 DURATION_PRESETS = ("1 hour", "Half day", "1 day", "2 days", "1 week", "2 weeks", "1 month")
 JOBS_PAGE_SIZE = 20
 JOBS_MAX_LIMIT = 500
@@ -196,6 +207,13 @@ with app.app_context():
                 "job_mode": "VARCHAR(20) NOT NULL DEFAULT 'shift'",
                 "is_urgent": "BOOLEAN NOT NULL DEFAULT 0",
                 "is_remote": "BOOLEAN NOT NULL DEFAULT 0",
+                "pay_type": "VARCHAR(20) NOT NULL DEFAULT 'fixed'",
+                "pay_rate": "INTEGER",
+                "pay_unit": "VARCHAR(30)",
+                "estimated_units": "FLOAT",
+                "overtime_multiplier": "FLOAT",
+                "details": "TEXT",
+                "required_credentials": "VARCHAR(255)",
             },
             "applications": {
                 "pitch": "TEXT",
@@ -206,6 +224,9 @@ with app.app_context():
                 "reminder_sent_at": "DATETIME",
                 "attendance_method": "VARCHAR(10)",
                 "no_show_marked_at": "DATETIME",
+                "actual_units": "FLOAT",
+                "final_amount": "INTEGER",
+                "tip_amount": "INTEGER NOT NULL DEFAULT 0",
             },
         }
         for table_name, new_columns in required_columns.items():
@@ -290,6 +311,7 @@ def shared_template_data():
         "is_admin": bool(user and user.is_admin),
         "max_otp_attempts": MAX_OTP_ATTEMPTS,
         "open_disputes_count": Dispute.query.filter_by(status="open").count() if user and user.is_admin else 0,
+        "pending_credentials_count": WorkerCredential.query.filter_by(status="pending").count() if user and user.is_admin else 0,
         "logged_in_user": user,
         "unread_notifications": alerts.unread_count(user.id) if user else 0,
         "today": date.today(),
@@ -323,6 +345,21 @@ def client_ip():
 def is_valid_upi_id(upi_id):
     """Return True for a plausible UPI VPA such as name@okbank."""
     return bool(UPI_ID_PATTERN.match(upi_id))
+
+
+def credential_statuses(user):
+    """{credential_type: status} for a worker's usable credentials (expired ones excluded)."""
+    today = date.today()
+    return {
+        credential.credential_type: credential.status
+        for credential in WorkerCredential.query.filter_by(user_id=user.id).all()
+        if credential.status in ("pending", "verified") and not (credential.expires_on and credential.expires_on < today)
+    }
+
+
+def missing_credentials(user, job):
+    held = credential_statuses(user)
+    return [key for key in fields.required_credentials(job) if key not in held]
 
 
 def normalize_phone(raw):
@@ -1183,11 +1220,14 @@ def worker_dashboard():
     # Earnings = completed accepted job pay totals (what jobs owe on paper).
     # Confirmed UPI = payments the worker has manually confirmed receiving.
     total_earnings = (
-        db.session.query(db.func.coalesce(db.func.sum(Job.pay), 0))
+        db.session.query(db.func.coalesce(db.func.sum(
+            db.func.coalesce(Application.final_amount, Job.pay) + Application.tip_amount), 0))
+        .select_from(Job)
         .join(Application, Application.job_id == Job.id)
         .filter(
             Application.worker_id == user.id,
             Application.status == "accepted",
+            Application.shift_stage != "no_show",
             Job.status == "completed",
         )
         .scalar()
@@ -1227,6 +1267,7 @@ def worker_dashboard():
         next_limit=next_limit,
         jobs_limit=limit,
         total_open_jobs=total_open_jobs,
+        my_credentials=credential_statuses(user),
     )
 
 
@@ -1247,6 +1288,10 @@ def apply_to_job(job_id):
         flash("This job is no longer accepting applications.")
     elif Application.query.filter_by(job_id=job.id, worker_id=user.id).first():
         flash("You have already applied to this job.")
+    elif missing := missing_credentials(user, job):
+        names = ", ".join(fields.credential_label(key) for key in missing)
+        flash(f"This job needs: {names}. Upload it under Licences & certificates, then apply.")
+        return redirect(url_for("worker_credentials"))
     else:
         db.session.add(Application(job_id=job.id, worker_id=user.id, pitch=pitch))
         db.session.commit()
@@ -1269,6 +1314,9 @@ def owner_dashboard():
     worker_ids = {application.worker_id for application in applications}
     applicant_ratings = average_ratings(worker_ids)
     applicant_reliability = {worker_id: worker_reliability(worker_id) for worker_id in worker_ids}
+    applicant_credentials = {}
+    if worker_ids and any(job.required_credentials for job in jobs):
+        applicant_credentials = {worker_id: credential_statuses(db.session.get(User, worker_id)) for worker_id in worker_ids}
     pending_payments_by_application = {}
     latest_payments_by_application = {}
     application_ids = [application.id for application in applications]
@@ -1301,9 +1349,46 @@ def owner_dashboard():
         jobs=jobs,
         applicant_ratings=applicant_ratings,
         applicant_reliability=applicant_reliability,
+        applicant_credentials=applicant_credentials,
         pending_payments_by_application=pending_payments_by_application,
         latest_payments_by_application=latest_payments_by_application,
     )
+
+
+def parse_pay_settings(form):
+    """Validate the pay section of the job form; returns Job column values.
+
+    Fixed jobs take `pay` directly. Hourly/daily/per-unit jobs take a rate and
+    the expected number of units; `pay` becomes the estimate used for the 30%
+    advance, and the real amount is settled at completion.
+    """
+    pay_type = form.get("pay_type", "fixed").strip() or "fixed"
+    if pay_type not in fields.PAY_TYPES:
+        raise ValueError("Choose how this job pays.")
+    if pay_type == "fixed":
+        return {"pay_type": "fixed", "pay": int(form["pay"]), "pay_rate": None, "pay_unit": None,
+                "estimated_units": None, "overtime_multiplier": None}
+    try:
+        rate = int(form.get("pay_rate", ""))
+        units = float(form.get("estimated_units", ""))
+    except ValueError as error:
+        raise ValueError("Enter the pay rate and how many hours/days/units you expect.") from error
+    if not 1 <= rate <= fields.MAX_RATE:
+        raise ValueError(f"The rate must be between ₹1 and ₹{fields.MAX_RATE:,}.")
+    if not 0 < units <= fields.MAX_UNITS:
+        raise ValueError("Expected hours/days/units must be more than zero.")
+    unit = fields.PAY_TYPES[pay_type]["unit"]
+    if pay_type == "per_unit":
+        unit = form.get("pay_unit", "").strip().lower()
+        if not re.fullmatch(r"[a-z][a-z \-]{0,29}", unit):
+            raise ValueError("Name the unit you pay per, e.g. delivery, item or page.")
+    overtime = None
+    if pay_type == "hourly" and form.get("overtime_multiplier", "").strip():
+        overtime = float(form["overtime_multiplier"])
+        if overtime not in fields.OVERTIME_CHOICES:
+            raise ValueError("Choose a valid overtime rate.")
+    return {"pay_type": pay_type, "pay": fields.estimated_total(pay_type, rate, units), "pay_rate": rate,
+            "pay_unit": unit, "estimated_units": units, "overtime_multiplier": overtime}
 
 
 @app.route("/dashboard/owner/post-job", methods=["GET", "POST"])
@@ -1334,6 +1419,9 @@ def post_job():
             category = custom_category or "Other"
         if not category or len(category) > 100:
             raise ValueError("Please enter or select a job category.")
+        pay_settings = parse_pay_settings(request.form)
+        details = fields.parse_details(category, request.form)
+        required_creds = sorted({key for key in request.form.getlist("required_credentials") if key in fields.CREDENTIAL_TYPES})
 
         location = request.form.get("location", "").strip()
         if is_remote:
@@ -1363,7 +1451,9 @@ def post_job():
             is_urgent=is_urgent,
             is_remote=is_remote,
             duration=duration,
-            pay=int(request.form["pay"]),
+            **pay_settings,
+            details=json.dumps(details) if details else None,
+            required_credentials=",".join(required_creds) or None,
             slots_needed=int(request.form["slots_needed"]),
             location=location,
             date_needed=date_needed,
@@ -1374,8 +1464,9 @@ def post_job():
         )
         if not all([job.title, job.description, job.category, job.location]) or job.pay < 0 or job.slots_needed < 1:
             raise ValueError
-    except (KeyError, TypeError, ValueError):
-        flash("Provide all job details. Pay must be zero or more and slots must be at least one.")
+    except (KeyError, TypeError, ValueError) as error:
+        specific = str(error) if isinstance(error, ValueError) and error.args and "invalid literal" not in str(error) else ""
+        flash(specific or "Provide all job details. Pay must be zero or more and slots must be at least one.")
         return redirect(url_for("post_job"))
 
     if not is_remote and request.form.get("save_address") in ("yes", "1", "true", "on") and user.owner_profile:
@@ -1686,8 +1777,12 @@ def ensure_payment(application, payment_type):
     if payment_type == "advance":
         amount = advance_amount(job.pay)
     else:
+        # Settled pay (actual hours/units) when recorded, else the agreed amount; tip on top.
         advance = Payment.query.filter_by(application_id=application.id, payment_type="advance").first()
-        amount = job.pay - (advance.amount if advance else 0)
+        earned = application.final_amount if application.final_amount is not None else job.pay
+        amount = max(0, earned - (advance.amount if advance else 0)) + (application.tip_amount or 0)
+        if amount <= 0:
+            return None
     payment = Payment(job_id=job.id, application_id=application.id, amount=amount, payment_type=payment_type)
     db.session.add(payment)
     return payment
@@ -1697,14 +1792,34 @@ def shift_has_started(job):
     return alerts.local_now() >= alerts.shift_start(job)
 
 
-@app.route("/jobs/<int:job_id>/complete", methods=["POST"])
+def parse_settlement(job, application, form):
+    """Read the actual units worked and the tip for one attended worker.
+
+    Missing fields fall back to the estimate and no tip, so a plain POST settles
+    the job exactly as agreed.
+    """
+    units = None
+    if job.pay_type != "fixed" and job.pay_rate:
+        raw = form.get(f"units_{application.id}", "").strip()
+        units = float(raw) if raw else float(job.estimated_units or 0)
+        if not 0 <= units <= fields.MAX_UNITS:
+            raise ValueError(f"Enter the {fields.unit_label(job, plural=True)} {application.worker.name} worked (0–{fields.MAX_UNITS}).")
+    raw_tip = form.get(f"tip_{application.id}", "").strip()
+    tip = int(raw_tip) if raw_tip else 0
+    if not 0 <= tip <= fields.MAX_TIP:
+        raise ValueError(f"Tips can be ₹0 to ₹{format_inr(fields.MAX_TIP)}.")
+    return units, fields.settled_amount(job, units) if units is not None else job.pay, tip
+
+
+@app.route("/jobs/<int:job_id>/complete", methods=["GET", "POST"])
 @login_required
 def complete_job(job_id):
     """Close a job once every hired worker's attendance is settled.
 
     Attendance is settled by the worker's Start + End OTPs, by the owner confirming
-    it by hand, or by the owner recording a no-show. Remaining payments are only
-    created for workers who attended.
+    it by hand, or by the owner recording a no-show. GET shows a settlement form for
+    actual hours/units and tips; remaining payments are only created for workers
+    who attended.
     """
     job = db.get_or_404(Job, job_id)
     accepted_apps = [application for application in job.applications if application.status == "accepted"]
@@ -1723,9 +1838,25 @@ def complete_job(job_id):
         flash(f"Settle attendance first: confirm that {names} attended, or mark them as a no-show.")
         return redirect(url_for("owner_dashboard"))
 
-    job.status = "completed"
     attended = [application for application in accepted_apps if application.shift_stage == "completed"]
+    if request.method == "GET":
+        advances = {
+            application.id: Payment.query.filter_by(application_id=application.id, payment_type="advance").first()
+            for application in attended
+        }
+        return render_template("complete_job.html", job=job, attended=attended,
+                               no_shows=[a for a in accepted_apps if a.shift_stage == "no_show"], advances=advances)
+    try:
+        settlements = {application.id: parse_settlement(job, application, request.form) for application in attended}
+    except ValueError as error:
+        message = str(error)
+        flash(message if "could not convert" not in message and "invalid literal" not in message
+              else "Enter numbers for hours/units and tips.")
+        return redirect(url_for("complete_job", job_id=job.id))
+
+    job.status = "completed"
     for application in attended:
+        application.actual_units, application.final_amount, application.tip_amount = settlements[application.id]
         ensure_payment(application, "remaining")
     db.session.commit()
     for application in accepted_apps:
@@ -1739,6 +1870,11 @@ def complete_job(job_id):
             continue
         remaining = Payment.query.filter_by(application_id=application.id, payment_type="remaining").first()
         amount_text = f" Your remaining ₹{format_inr(remaining.amount)} UPI payment is due from the owner." if remaining else ""
+        if application.actual_units is not None:
+            amount_text = (f" Settled for {fields.format_units(application.actual_units)} {fields.unit_label(job, plural=True)}: "
+                           f"₹{format_inr(application.final_amount)}.") + amount_text
+        if application.tip_amount:
+            amount_text += f" Includes a ₹{format_inr(application.tip_amount)} tip."
         notify(
             application.worker, "job_completed", f"Job completed: {job.title}",
             f"Thanks for your work!{amount_text} Leave a review for the owner when you can.",
@@ -2096,6 +2232,109 @@ def review_verification(profile_id, action):
     else:
         flash("Invalid verification action.")
     return redirect(url_for("admin_verifications"))
+
+
+def delete_upload(filename):
+    if filename:
+        path = os.path.join(app.config["UPLOAD_FOLDER"], secure_filename(filename))
+        if os.path.isfile(path):
+            os.remove(path)
+
+
+@app.route("/account/credentials", methods=["GET", "POST"])
+@login_required
+def worker_credentials():
+    """Workers upload licences/certificates that some fields require."""
+    user = current_user()
+    if request.method == "POST":
+        credential_type = request.form.get("credential_type", "")
+        reference = request.form.get("reference", "").strip()[:60] or None
+        upload = request.files.get("document")
+        try:
+            if credential_type not in fields.CREDENTIAL_TYPES:
+                raise ValueError("Choose which licence or certificate this is.")
+            expires_raw = request.form.get("expires_on", "").strip()
+            expires_on = date.fromisoformat(expires_raw) if expires_raw else None
+            if expires_on and expires_on < date.today():
+                raise ValueError("That document has already expired. Upload a current one.")
+            if not upload or not upload.filename:
+                raise ValueError("Attach a photo or PDF of the document.")
+            filename = save_id_document(upload)
+        except ValueError as error:
+            message = str(error)
+            flash("Enter a valid expiry date." if "isoformat" in message else message)
+            return redirect(url_for("worker_credentials"))
+        credential = WorkerCredential.query.filter_by(user_id=user.id, credential_type=credential_type).first()
+        if credential is None:
+            credential = WorkerCredential(user_id=user.id, credential_type=credential_type)
+            db.session.add(credential)
+        else:
+            delete_upload(credential.document_filename)
+        credential.document_filename = filename
+        credential.reference = reference
+        credential.expires_on = expires_on
+        credential.status = "pending"
+        credential.review_note = None
+        credential.reviewed_at = None
+        credential.created_at = utc_now()
+        db.session.commit()
+        flash(f"{fields.credential_label(credential_type)} uploaded. You can apply to jobs that need it while we review it.")
+        return redirect(url_for("worker_credentials"))
+    credentials = WorkerCredential.query.filter_by(user_id=user.id).order_by(WorkerCredential.created_at.desc()).all()
+    return render_template("credentials.html", credentials=credentials, today=date.today(),
+                           preselect=request.args.get("type", ""))
+
+
+@app.route("/account/credentials/<int:credential_id>/delete", methods=["POST"])
+@login_required
+def delete_credential(credential_id):
+    credential = db.get_or_404(WorkerCredential, credential_id)
+    if credential.user_id != current_user().id:
+        abort(404)
+    delete_upload(credential.document_filename)
+    db.session.delete(credential)
+    db.session.commit()
+    flash("Document removed.")
+    return redirect(url_for("worker_credentials"))
+
+
+@app.route("/admin/credentials")
+@admin_required
+def admin_credentials():
+    pending = WorkerCredential.query.filter_by(status="pending").order_by(WorkerCredential.created_at.asc()).all()
+    return render_template("admin_credentials.html", pending=pending, today=date.today())
+
+
+@app.route("/admin/credentials/<int:credential_id>/<action>", methods=["POST"])
+@admin_required
+def review_credential(credential_id, action):
+    credential = db.get_or_404(WorkerCredential, credential_id)
+    label = fields.credential_label(credential.credential_type)
+    note = request.form.get("note", "").strip()[:255] or None
+    if credential.status != "pending":
+        flash("That document was already reviewed.")
+    elif action == "approve":
+        credential.status = "verified"
+        credential.review_note = note
+        credential.reviewed_at = utc_now()
+        db.session.commit()
+        notify(credential.user, "credential_verified", f"{label} verified",
+               "Owners now see it as verified on your applications.", link="/account/credentials")
+        flash(f"{label} verified for {credential.user.name}.")
+    elif action == "reject":
+        credential.status = "rejected"
+        credential.review_note = note or "The document couldn't be verified."
+        credential.reviewed_at = utc_now()
+        # Don't keep rejected identity documents.
+        delete_upload(credential.document_filename)
+        credential.document_filename = None
+        db.session.commit()
+        notify(credential.user, "credential_rejected", f"{label} not approved",
+               f"{credential.review_note} Upload a clear, current copy to try again.", link="/account/credentials")
+        flash(f"{label} rejected for {credential.user.name}.")
+    else:
+        flash("Invalid review action.")
+    return redirect(url_for("admin_credentials"))
 
 
 @app.route("/admin/uploads/<filename>")

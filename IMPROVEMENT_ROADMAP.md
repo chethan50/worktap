@@ -25,8 +25,8 @@ WorkTap already does the hardest part well: two-sided hiring with OTP attendance
 
 | # | Improvement | Why it matters |
 |---|---|---|
-| 8 | **Flexible pay models**: per shift, per hour, per day, per task/milestone, piece-rate; optional tips and overtime | A tutor (hourly), a delivery rider (per drop), a designer (milestone) and a banquet server (per shift) can't all use one "pay per slot" field. |
-| 9 | **Field-specific job templates and requirements**: e.g. driving needs a licence type, healthcare a nursing registration, security a PSARA certificate, food a FSSAI card; tutoring takes subject and grade | Owners post faster, and workers see only jobs they qualify for. |
+| 8 | ✅ *Done 2026-12-06 (fixed, hourly with optional 1.5×/2× overtime, daily, piece-rate with owner-named unit; actual units and tips settled at completion). Milestone payments are still to do.* **Flexible pay models**: per shift, per hour, per day, per task/milestone, piece-rate; optional tips and overtime | A tutor (hourly), a delivery rider (per drop), a designer (milestone) and a banquet server (per shift) can't all use one "pay per slot" field. |
+| 9 | ✅ *Done 2026-12-06 (per-category defaults and detail fields for all 29 categories; 14 licence/certificate types with worker upload, admin review and an apply gate).* **Field-specific job templates and requirements**: e.g. driving needs a licence type, healthcare a nursing registration, security a PSARA certificate, food a FSSAI card; tutoring takes subject and grade | Owners post faster, and workers see only jobs they qualify for. |
 | 10 | **Skills and credentials on profiles**: a tag-based skill list, uploaded certificates with admin verification, portfolio links/photos, languages spoken | Replaces today's free-text "skills" so matching can work. |
 | 11 | **Smart matching**: rank jobs by distance + skills + availability + rating; "Recommended for you"; notify the top matches when an urgent shift is posted | The main reason someone picks this app over a classifieds site. |
 | 12 | **Availability calendar** (weekly slots and blocked dates), plus **recurring jobs** (every weekend, Mon–Fri evenings) | Students and second-job workers are the core part-time audience, and their time is fixed around classes and main jobs. |
@@ -54,5 +54,5 @@ WorkTap already does the hardest part well: two-sided hiring with OTP attendance
 1. Phone OTP signup + password reset (1, 3)
 2. Notifications (2)
 3. No-show/dispute flow (4)
-4. Flexible pay models + field templates (8, 9)
+4. ✅ Flexible pay models + field templates (8, 9)
 5. Postgres/migrations/deployment (5), then a public pilot in one city with 2–3 fields (e.g. hospitality, events, tutoring)

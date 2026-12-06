@@ -484,6 +484,7 @@ def run_tests():
                 "title": "Build WorkTap Landing Component",
                 "description": "Deliver responsive HTML/CSS component in 3 days.",
                 "category": "Software/IT",
+                "detail_tech_stack": "HTML, CSS",
                 "pay": "4500",
                 "slots_needed": "1",
                 "duration_choice": "Custom",
@@ -1551,9 +1552,230 @@ def run_no_show_and_dispute_tests():
     print("ALL NO-SHOW AND DISPUTE TESTS PASSED SUCCESSFULLY!")
 
 
+def run_flexible_pay_and_credential_tests():
+    """Pay types, overtime, tips, per-field details and licence/certificate gating."""
+    import io
+    import json
+    import fields
+    from models import Notification, WorkerCredential
+    from app import login_ip_limiter, login_limiter
+
+    app.config["TESTING"] = True
+    with app.app_context():
+        reset_db()
+        login_limiter.events.clear()
+        login_ip_limiter.events.clear()
+        client = app.test_client()
+
+        def login(email):
+            logout(client)
+            post_with_csrf(client, "/login", data={"email": email, "password": "pass123"}, fetch_path="/login")
+
+        # --- Pay maths ------------------------------------------------------------
+        class J:  # minimal stand-in for a Job
+            def __init__(self, **kw):
+                self.pay, self.pay_type, self.pay_rate, self.estimated_units, self.overtime_multiplier, self.pay_unit = (
+                    kw.get("pay", 0), kw["pay_type"], kw.get("rate"), kw.get("units"), kw.get("ot"), kw.get("unit"))
+        assert fields.settled_amount(J(pay_type="fixed", pay=900), 3) == 900
+        assert fields.settled_amount(J(pay_type="hourly", rate=200, units=8), 10) == 2000
+        assert fields.settled_amount(J(pay_type="hourly", rate=200, units=8, ot=1.5), 10) == 2200
+        assert fields.settled_amount(J(pay_type="hourly", rate=200, units=8, ot=1.5), 6) == 1200
+        assert fields.settled_amount(J(pay_type="per_unit", rate=35, units=20, unit="delivery"), 27) == 945
+        assert fields.unit_label(J(pay_type="per_unit", unit="delivery"), plural=True) == "deliveries"
+        assert fields.unit_label(J(pay_type="daily"), plural=True) == "days"
+
+        owner = create_user("Owner F", "ownerf@test.com")
+        ravi = create_user("Ravi", "ravi@test.com")
+        sita = create_user("Sita", "sita@test.com")
+        admin = create_user("Admin F", "adminf@test.com")
+        admin.is_admin = True
+        db.session.add(OwnerProfile(user_id=owner.id, business_name="Academy", business_type="Education", address="X"))
+        for person in (ravi, sita):
+            db.session.add(WorkerProfile(user_id=person.id, bio="b", skills="s", availability="a", upi_id=f"{person.name.lower()}@okicici"))
+        db.session.commit()
+
+        # --- Posting: validation of pay settings and field details ----------------
+        login("ownerf@test.com")
+        base = {
+            "job_mode": "shift", "title": "Evening maths tutor", "description": "Help two students with algebra.",
+            "category": "Tutoring/Education", "slots_needed": "1", "duration_choice": "1 day",
+            "location": "Jayanagar, Bengaluru", "date_needed": str(date.today() + timedelta(days=3)),
+            "start_time": "17:00", "end_time": "19:00",
+        }
+        tutoring = dict(base, pay_type="hourly", pay_rate="300", estimated_units="2",
+                        detail_subject="Maths", detail_grade="Class 9–10", detail_teaching_mode="At student's home",
+                        required_credentials=["teaching_qualification", "bogus_cert"])
+
+        def post(data):
+            return post_with_csrf(client, "/dashboard/owner/post-job", data=data, follow_redirects=True).get_data(as_text=True)
+
+        assert "Subject is required for Tutoring/Education jobs." in post({k: v for k, v in tutoring.items() if k != "detail_subject"})
+        assert "Choose a valid option for Class / level." in post(dict(tutoring, detail_grade="PhD"))
+        post(dict(tutoring, pay_type="weekly"))
+        post(dict(tutoring, pay_rate="0"))
+        post(dict(tutoring, overtime_multiplier="3"))
+        post(dict(tutoring, pay_type="per_unit"))  # per_unit without a unit name
+        assert Job.query.count() == 0, "invalid pay/detail settings must not create a job"
+
+        post(dict(tutoring, overtime_multiplier="1.5"))
+        tutor_job = Job.query.filter_by(title="Evening maths tutor").one()
+        assert (tutor_job.pay_type, tutor_job.pay_rate, tutor_job.estimated_units, tutor_job.overtime_multiplier) == ("hourly", 300, 2, 1.5)
+        assert tutor_job.pay == 600, "pay stores the per-person estimate"
+        assert json.loads(tutor_job.details) == {"subject": "Maths", "grade": "Class 9–10", "teaching_mode": "At student's home"}
+        assert tutor_job.required_credentials == "teaching_qualification", "unknown credential keys are dropped"
+
+        post(dict(base, title="Parcel drops", category="Delivery", pay_type="per_unit", pay_rate="40", estimated_units="25",
+                  pay_unit="delivery", detail_vehicle="Bicycle"))
+        drops = Job.query.filter_by(title="Parcel drops").one()
+        assert (drops.pay, drops.pay_unit, drops.required_credentials) == (1000, "delivery", None)
+
+        post(dict(base, title="Fixed banquet", category="Hospitality", pay="900"))
+        assert Job.query.filter_by(title="Fixed banquet").one().pay_type == "fixed"
+
+        html = client.get("/dashboard/owner").get_data(as_text=True)
+        assert "₹300<span" in html and "/hour" in html and "Subject:" in html
+
+        # --- Credential gate on applying --------------------------------------------
+        login("ravi@test.com")
+        html = client.get("/dashboard/worker").get_data(as_text=True)
+        assert "Upload Teaching qual. to apply" in html and 'pay-amount">300</span><span class="pay-unit">/hour' in html
+        r = post_with_csrf(client, f"/jobs/{tutor_job.id}/apply", fetch_path="/dashboard/worker", follow_redirects=True)
+        assert "This job needs: Teaching qualification" in r.get_data(as_text=True)
+        assert Application.query.filter_by(job_id=tutor_job.id).count() == 0
+
+        def upload(data, filename="cert.png"):
+            payload = dict(data)
+            payload["document"] = (io.BytesIO(b"\x89PNG fake"), filename)
+            payload["csrf_token"] = get_csrf(client, "/account/credentials")
+            return client.post("/account/credentials", data=payload, content_type="multipart/form-data",
+                               follow_redirects=True).get_data(as_text=True)
+
+        assert "Choose which licence" in upload({"credential_type": "nope"})
+        assert "already expired" in upload({"credential_type": "teaching_qualification",
+                                            "expires_on": str(date.today() - timedelta(days=1))})
+        assert "PNG, JPG" in upload({"credential_type": "teaching_qualification"}, filename="cert.exe")
+        assert WorkerCredential.query.count() == 0
+        assert "Teaching qualification" in upload({"credential_type": "teaching_qualification", "reference": "BED-123"})
+        credential = WorkerCredential.query.filter_by(user_id=ravi.id).one()
+        assert credential.status == "pending" and credential.document_filename
+        stored_path = os.path.join(app.config["UPLOAD_FOLDER"], credential.document_filename)
+        assert os.path.isfile(stored_path)
+
+        post_with_csrf(client, f"/jobs/{tutor_job.id}/apply", fetch_path="/dashboard/worker")
+        assert Application.query.filter_by(job_id=tutor_job.id, worker_id=ravi.id).count() == 1, "pending credential allows applying"
+
+        # Sita uploads one too; she can't touch Ravi's, and non-admins can't review
+        login("sita@test.com")
+        upload({"credential_type": "teaching_qualification"})
+        sita_cred = WorkerCredential.query.filter_by(user_id=sita.id).one()
+        post_with_csrf(client, f"/account/credentials/{credential.id}/delete", fetch_path="/account/credentials")
+        assert db.session.get(WorkerCredential, credential.id) is not None
+        assert client.get("/admin/credentials").status_code in (302, 403, 404)
+
+        login("ownerf@test.com")
+        html = client.get("/dashboard/owner").get_data(as_text=True)
+        assert "Teaching qual. · in review" in html
+
+        # Admin approves Ravi's, rejects Sita's (file deleted)
+        login("adminf@test.com")
+        html = client.get("/admin/credentials").get_data(as_text=True)
+        assert "BED-123" in html and "Licences" in html
+        post_with_csrf(client, f"/admin/credentials/{credential.id}/approve", fetch_path="/admin/credentials")
+        sita_path = os.path.join(app.config["UPLOAD_FOLDER"], sita_cred.document_filename)
+        post_with_csrf(client, f"/admin/credentials/{sita_cred.id}/reject", data={"note": "Blurry photo."}, fetch_path="/admin/credentials")
+        db.session.refresh(credential)
+        db.session.refresh(sita_cred)
+        assert credential.status == "verified" and sita_cred.status == "rejected"
+        assert sita_cred.document_filename is None and not os.path.exists(sita_path)
+        assert Notification.query.filter_by(user_id=ravi.id, kind="credential_verified").count() == 1
+        rejected = Notification.query.filter_by(user_id=sita.id, kind="credential_rejected").one()
+        assert "Blurry photo." in rejected.body
+
+        # Rejected credential no longer counts: Sita is still blocked
+        login("sita@test.com")
+        post_with_csrf(client, f"/jobs/{tutor_job.id}/apply", fetch_path="/dashboard/worker")
+        assert Application.query.filter_by(job_id=tutor_job.id, worker_id=sita.id).count() == 0
+        # Ravi removes his document; file goes with it
+        login("ravi@test.com")
+        assert "✓ Verified" in client.get("/account/credentials").get_data(as_text=True)
+        post_with_csrf(client, f"/account/credentials/{credential.id}/delete", fetch_path="/account/credentials")
+        assert db.session.get(WorkerCredential, credential.id) is None and not os.path.exists(stored_path)
+
+        # --- Completion: actual units, overtime and tips -----------------------------
+        def past_job(title, **pay):
+            job = Job(owner_id=owner.id, title=title, description="d", category="Retail", slots_needed=1,
+                      location="Shop", date_needed=date.today() - timedelta(days=1), start_time="09:00", end_time="17:00", **pay)
+            db.session.add(job)
+            db.session.commit()
+            return job
+
+        def hire_and_attend(job, worker):
+            login(worker.email)
+            post_with_csrf(client, f"/jobs/{job.id}/apply", fetch_path="/dashboard/worker")
+            login("ownerf@test.com")
+            application = Application.query.filter_by(job_id=job.id, worker_id=worker.id).one()
+            post_with_csrf(client, f"/applications/{application.id}/accept")
+            post_with_csrf(client, f"/applications/{application.id}/confirm-attendance")
+            db.session.refresh(application)
+            assert application.shift_stage == "completed"
+            return application
+
+        hourly = past_job("Stock count", pay=1600, pay_type="hourly", pay_rate=200, estimated_units=8, overtime_multiplier=1.5)
+        application = hire_and_attend(hourly, ravi)
+        assert Payment.query.filter_by(application_id=application.id, payment_type="advance").one().amount == 480
+
+        html = client.get(f"/jobs/{hourly.id}/complete").get_data(as_text=True)
+        assert f'name="units_{application.id}"' in html and f'name="tip_{application.id}"' in html
+        assert hourly.status != "completed", "GET must not complete the job"
+
+        r = post_with_csrf(client, f"/jobs/{hourly.id}/complete", data={f"units_{application.id}": "10", f"tip_{application.id}": "-5"},
+                           fetch_path=f"/jobs/{hourly.id}/complete", follow_redirects=True)
+        assert "Tips can be" in r.get_data(as_text=True)
+        r = post_with_csrf(client, f"/jobs/{hourly.id}/complete", data={f"units_{application.id}": "abc"},
+                           fetch_path=f"/jobs/{hourly.id}/complete", follow_redirects=True)
+        assert "Enter numbers" in r.get_data(as_text=True)
+        db.session.refresh(hourly)
+        assert hourly.status != "completed"
+
+        post_with_csrf(client, f"/jobs/{hourly.id}/complete", data={f"units_{application.id}": "10", f"tip_{application.id}": "100"},
+                       fetch_path=f"/jobs/{hourly.id}/complete")
+        db.session.refresh(hourly)
+        db.session.refresh(application)
+        assert hourly.status == "completed"
+        assert (application.actual_units, application.final_amount, application.tip_amount) == (10, 2200, 100)
+        remaining = Payment.query.filter_by(application_id=application.id, payment_type="remaining").one()
+        assert remaining.amount == 2200 - 480 + 100
+        done = Notification.query.filter_by(user_id=ravi.id, kind="job_completed").order_by(Notification.id.desc()).first()
+        assert "Settled for 10 hours: ₹2,200" in done.body and "₹100 tip" in done.body
+
+        # Per-unit job where fewer units were done than the advance covers: nothing more due
+        piece = past_job("Leaflet drops", pay=1000, pay_type="per_unit", pay_rate=50, estimated_units=20, pay_unit="drop")
+        piece_app = hire_and_attend(piece, ravi)
+        post_with_csrf(client, f"/jobs/{piece.id}/complete", data={f"units_{piece_app.id}": "4"}, fetch_path=f"/jobs/{piece.id}/complete")
+        db.session.refresh(piece_app)
+        assert piece_app.final_amount == 200
+        assert Payment.query.filter_by(application_id=piece_app.id, payment_type="remaining").count() == 0
+
+        # Plain POST (no settlement fields) on a fixed job settles as agreed
+        fixed = past_job("Shelf fill", pay=900)
+        fixed_app = hire_and_attend(fixed, sita)
+        post_with_csrf(client, f"/jobs/{fixed.id}/complete")
+        db.session.refresh(fixed_app)
+        assert fixed_app.final_amount == 900 and fixed_app.tip_amount == 0
+        assert Payment.query.filter_by(application_id=fixed_app.id, payment_type="remaining").one().amount == 630
+
+        # Earnings reflect settled pay + tips
+        login("ravi@test.com")
+        html = client.get("/dashboard/worker").get_data(as_text=True)
+        assert "2,500" in html, "earnings = 2,200 + 100 tip + 200"
+
+    print("ALL FLEXIBLE PAY AND CREDENTIAL TESTS PASSED SUCCESSFULLY!")
+
+
 if __name__ == "__main__":
     run_tests()
     run_hardening_tests()
     run_phone_and_reset_tests()
     run_notification_tests()
     run_no_show_and_dispute_tests()
+    run_flexible_pay_and_credential_tests()

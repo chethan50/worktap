@@ -133,3 +133,11 @@ This living log records meaningful project changes in plain language. Add a date
 - Disputes: either side can report a problem within 14 days of the work date, with role-specific reasons (including unsafe workplace, with an emergency-number reminder). The other party and admins are notified; one open dispute per person per hire; raisers can withdraw.
 - Admin disputes queue with facts on record (attendance, payments, reliability, contacts), tabs shared with ID verifications, and an open-dispute badge in the nav. Upholding a contested no-show restores attendance and the advance and remaining payment records.
 - Fifth test suite (`run_no_show_and_dispute_tests`); legacy completion tests now settle attendance first.
+
+## 2026-12-06 — flexible pay and per-field requirements
+
+- Pay types: fixed, hourly (optional 1.5×/2× overtime past the expected hours), daily and piece-rate with an owner-named unit. The posting form switches fields by pay type and shows a live estimate; `Job.pay` keeps the per-person estimate so advances and existing screens still work.
+- Completion settlement page: owners enter actual hours/units and a tip per attended worker; remaining payment = max(0, earned − advance) + tip (no record when nothing more is due). Worker earnings use settled pay plus tips and exclude no-shows.
+- `fields.py` holds per-category rules for all 29 categories: suggested pay type and unit, required detail fields (validated server-side) and licences to pre-tick. Job cards show details and licence chips.
+- Worker licences and certificates (14 types): upload with reference and expiry, admin review queue with notes, rejected files deleted, expired ones ignored. Applying is blocked until required documents are uploaded; owners see each applicant's status.
+- Sixth test suite (`run_flexible_pay_and_credential_tests`).
