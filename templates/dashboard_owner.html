@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import stars_display, status_badge, category_badge, verified_badge, job_mode_badge, urgent_badge, remote_badge, shift_stage_badge, reliability_badge, payment_status_badge, upi_disclaimer %}
+{% from "_macros.html" import dispute_chips, stars_display, status_badge, category_badge, verified_badge, job_mode_badge, urgent_badge, remote_badge, shift_stage_badge, reliability_badge, payment_status_badge, upi_disclaimer %}
 
 {% block title %}Hirer Dashboard | WorkTap{% endblock %}
 
@@ -79,7 +79,8 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
-          {% if job.status in ['open', 'filled'] and accepted_apps and (job.date_needed <= today or all_attendance_verified) %}
+          {% set unsettled = accepted_apps|rejectattr('shift_stage', 'in', ['completed', 'no_show'])|list %}
+          {% if job.status in ['open', 'filled'] and accepted_apps and not unsettled %}
           <form action="{{ url_for('complete_job', job_id=job.id) }}" method="post">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 sm:text-sm">
@@ -87,6 +88,8 @@
               {% if all_attendance_verified %}Complete &amp; Release Remaining 70% UPI{% else %}Mark as Completed{% endif %}
             </button>
           </form>
+          {% elif job.status in ['open', 'filled'] and unsettled and job.date_needed <= today %}
+          <span class="rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-800 ring-1 ring-amber-200">Settle attendance below to complete</span>
           {% endif %}
           {% if job.status in ['open', 'filled'] and not (job.payments|rejectattr('status', 'equalto', 'pending')|list) %}
           <form action="{{ url_for('cancel_job', job_id=job.id) }}" method="post" onsubmit="return confirm('Cancel this job? Pending applicants and hired workers will see it as cancelled.');">
@@ -129,7 +132,9 @@
             {{ status_badge(application.status) }}
             {% if application.status == 'accepted' %}
             {{ shift_stage_badge(application.shift_stage) }}
+            {% if application.attendance_method == 'owner' %}<span class="text-[11px] font-semibold text-slate-500">confirmed by you</span>{% endif %}
             {% endif %}
+            {{ dispute_chips(application) }}
 
             {% if application.status == 'pending' %}
             <form action="{{ url_for('review_application', application_id=application.id, action='accept') }}" method="post">
@@ -159,6 +164,36 @@
             {% endif %}
           </div>
         </div>
+
+        {% set actions = attendance_actions.get(application.id, {}) %}
+        {% if actions.get('can_confirm') or actions.get('can_no_show') or application.status == 'accepted' %}
+        <div class="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+          {% if actions.get('can_confirm') or actions.get('can_no_show') %}
+          <span class="mr-1 text-xs font-semibold text-slate-500">Attendance:</span>
+          {% endif %}
+        {% if actions.get('can_confirm') %}
+        <form action="{{ url_for('confirm_attendance', application_id=application.id) }}" method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100" title="Use this if OTP check-in wasn't done">
+            <i data-lucide="user-check" class="h-4 w-4"></i> Confirm attended
+          </button>
+        </form>
+        {% endif %}
+        {% if actions.get('can_no_show') %}
+        <form action="{{ url_for('mark_no_show', application_id=application.id) }}" method="post" onsubmit="return confirm('Mark this worker as a no-show? Their unsent advance is cancelled, the slot reopens, and it affects their Show-Up score. They can dispute it.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100">
+            <i data-lucide="user-x" class="h-4 w-4"></i> Mark no-show
+          </button>
+        </form>
+        {% endif %}
+        {% if application.status == 'accepted' %}
+        <a class="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-slate-500 transition hover:text-rose-700" href="{{ url_for('raise_dispute', application_id=application.id) }}">
+          <i data-lucide="flag" class="h-3.5 w-3.5"></i> Report a problem
+        </a>
+        {% endif %}
+        </div>
+        {% endif %}
 
         {% if application.pitch %}
         <div class="rounded-lg border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs text-slate-700">

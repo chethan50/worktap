@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% from "_macros.html" import reliability_badge, shift_stage_badge %}
+
+{% block title %}Disputes | WorkTap Admin{% endblock %}
+
+{% block content %}
+<section>
+  <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Admin</p>
+  <h1 class="mt-1 font-display text-3xl font-extrabold text-slate-900">Disputes</h1>
+  <p class="mt-1.5 text-sm text-slate-600">Oldest first. Upholding a contested no-show restores the worker's attendance and makes their pay due.</p>
+  {% with active = 'disputes' %}{% include "_admin_tabs.html" %}{% endwith %}
+
+  <div class="mt-6 space-y-5">
+    {% for dispute in open_disputes %}
+    {% set application = dispute.application %}
+    {% set job = application.job %}
+    <article class="wt-card overflow-hidden">
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-6 py-4">
+        <div>
+          <p class="text-xs font-bold uppercase tracking-wide text-rose-600">#{{ dispute.id }} · {{ dispute_reason_labels.get(dispute.reason, dispute.reason) }}</p>
+          <h2 class="mt-1 font-display text-lg font-extrabold text-slate-900">{{ job.title }}</h2>
+          <p class="text-sm text-slate-500">{{ job.date_needed.strftime('%d %b %Y') }} {{ job.start_time }}–{{ job.end_time }} · {{ job.location }} · ₹{{ job.pay|inr }}</p>
+        </div>
+        <p class="text-xs text-slate-500">Raised {{ dispute.created_at.strftime('%d %b %H:%M') }} UTC</p>
+      </div>
+      <div class="grid gap-5 p-6 md:grid-cols-2">
+        <div class="space-y-3 text-sm">
+          <p><span class="font-bold text-slate-800">{{ dispute.raised_by.name }}</span> ({{ 'owner' if dispute.raised_by_id == job.owner_id else 'worker' }}) against <span class="font-bold text-slate-800">{{ dispute.against.name }}</span></p>
+          <blockquote class="whitespace-pre-line rounded-xl border-l-4 border-rose-300 bg-rose-50/50 p-3 text-slate-700">{{ dispute.description }}</blockquote>
+          <div class="rounded-xl bg-slate-50 p-3 text-xs text-slate-600 space-y-1.5">
+            <p class="font-bold uppercase tracking-wide text-slate-500">Facts on record</p>
+            <p>Attendance: {{ shift_stage_badge(application.shift_stage) }}{% if application.attendance_method %} via {{ application.attendance_method }}{% endif %}</p>
+            <p>Worker record: {{ reliability_badge(reliability.get(application.worker_id)) }}</p>
+            {% for payment in application.payments %}
+            <p>{{ payment.payment_type|capitalize }} ₹{{ payment.amount|inr }} — {{ payment.status }}</p>
+            {% else %}
+            <p>No payment records.</p>
+            {% endfor %}
+            <p>Contacts: {{ dispute.raised_by.phone or '—' }} · {{ dispute.against.phone or '—' }}</p>
+          </div>
+        </div>
+        <form action="{{ url_for('resolve_dispute', dispute_id=dispute.id) }}" method="post" class="space-y-3">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <fieldset class="space-y-2 text-sm">
+            <legend class="font-bold text-slate-700">Decision</legend>
+            <label class="flex items-center gap-2"><input type="radio" name="outcome" value="upheld" required class="accent-emerald-600"> Uphold — {{ dispute.raised_by.name }} is right</label>
+            <label class="flex items-center gap-2"><input type="radio" name="outcome" value="rejected" class="accent-rose-600"> Reject — not upheld</label>
+          </fieldset>
+          <textarea class="form-input min-h-[100px]" name="note" required minlength="5" maxlength="2000" placeholder="Explain the decision. Both people will see this note."></textarea>
+          <button type="submit" class="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-bold text-white hover:bg-slate-800">Resolve dispute</button>
+        </form>
+      </div>
+    </article>
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">No open disputes. 🎉</div>
+    {% endfor %}
+  </div>
+
+  {% if closed %}
+  <h2 class="mt-10 font-display text-lg font-extrabold text-slate-900">Recently closed</h2>
+  <div class="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white">
+    {% for dispute in closed %}
+    <div class="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3 text-sm last:border-0">
+      <span class="dispute-chip dispute-{{ dispute.status }}">{{ dispute.status }}</span>
+      <span class="font-semibold text-slate-800">#{{ dispute.id }} {{ dispute.application.job.title }}</span>
+      <span class="text-slate-500">{{ dispute_reason_labels.get(dispute.reason) }}</span>
+      {% if dispute.resolution_note %}<span class="text-slate-600">— {{ dispute.resolution_note }}</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>if (typeof lucide !== 'undefined') lucide.createIcons();</script>
+{% endblock %}

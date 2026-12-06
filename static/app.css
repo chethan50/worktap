@@ -558,6 +558,11 @@ button.quick-filter-chip.is-active:hover {
 .stage-hired { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
 .stage-checked_in { background: #dbeafe; color: #1e40af; border: 1px solid #bfdbfe; }
 .stage-completed { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
+.stage-no_show { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+.dispute-chip { display: inline-flex; align-items: center; gap: .25rem; border-radius: 9999px; padding: .125rem .6rem; font-size: .7rem; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; }
+.dispute-open { background: #ffedd5; color: #9a3412; }
+.dispute-upheld { background: #d1fae5; color: #065f46; }
+.dispute-rejected, .dispute-withdrawn { background: #f1f5f9; color: #475569; }
 
 .otp-code-pill {
   display: inline-flex;

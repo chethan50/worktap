@@ -151,8 +151,12 @@ class Application(db.Model):
     # 4-digit check-in/check-out handshake codes generated when accepted.
     start_otp = db.Column(db.String(4), nullable=True)
     end_otp = db.Column(db.String(4), nullable=True)
-    # Shift attendance lifecycle: "hired" -> "checked_in" -> "completed"
+    # Shift attendance lifecycle: "hired" -> "checked_in" -> "completed",
+    # or "no_show" when the owner reports the worker never came.
     shift_stage = db.Column(db.String(20), nullable=False, default="hired")
+    # How attendance was settled: "otp" (Start + End codes) or "owner" (owner confirmed by hand).
+    attendance_method = db.Column(db.String(10), nullable=True)
+    no_show_marked_at = db.Column(db.DateTime, nullable=True)
     # Wrong OTP guesses; check-in locks at MAX_OTP_ATTEMPTS until the owner issues new codes.
     otp_failed_attempts = db.Column(db.Integer, nullable=False, default=0)
     # Set once the "your shift starts soon" reminder has gone out.
@@ -264,3 +268,27 @@ class NotificationDelivery(db.Model):
     created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
 
     notification = db.relationship("Notification", back_populates="deliveries")
+
+
+class Dispute(db.Model):
+    """A problem one side of a job raises about the other, resolved by an admin."""
+
+    __tablename__ = "disputes"
+
+    id = db.Column(db.Integer, primary_key=True)
+    application_id = db.Column(db.Integer, db.ForeignKey("applications.id"), nullable=False, index=True)
+    raised_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    against_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    reason = db.Column(db.String(40), nullable=False)
+    description = db.Column(db.Text, nullable=False)
+    # open -> upheld (raiser was right) | rejected (raiser was wrong) | withdrawn
+    status = db.Column(db.String(20), nullable=False, default="open", index=True)
+    resolution_note = db.Column(db.Text, nullable=True)
+    resolved_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
+    resolved_at = db.Column(db.DateTime, nullable=True)
+
+    application = db.relationship("Application", backref=db.backref("disputes", lazy=True, cascade="all, delete-orphan"))
+    raised_by = db.relationship("User", foreign_keys=[raised_by_id])
+    against = db.relationship("User", foreign_keys=[against_id])
+    resolved_by = db.relationship("User", foreign_keys=[resolved_by_id])

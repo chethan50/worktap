@@ -89,9 +89,19 @@
 <span class="stage-badge stage-checked_in">Checked In</span>
 {% elif stage == 'completed' %}
 <span class="stage-badge stage-completed">✓ Attendance Verified</span>
+{% elif stage == 'no_show' %}
+<span class="stage-badge stage-no_show">No-Show</span>
 {% else %}
 <span class="stage-badge stage-hired">Hired · Awaiting Check-In</span>
 {% endif %}
+{% endmacro %}
+
+{% macro dispute_chips(application) %}
+{% for dispute in application.disputes %}
+<span class="dispute-chip dispute-{{ dispute.status }}" title="{{ dispute_reason_labels.get(dispute.reason, dispute.reason) }} — raised by {{ dispute.raised_by.name }}">
+  Dispute {{ 'open' if dispute.status == 'open' else dispute.status }}
+</span>
+{% endfor %}
 {% endmacro %}
 
 {% macro reliability_badge(info) %}

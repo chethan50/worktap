@@ -124,3 +124,12 @@ This living log records meaningful project changes in plain language. Add a date
 - `alerts.py` engine: deliveries are queued per channel, claimed atomically (safe with several processes), retried 3 times with 1/5/30-minute backoff, and recovered if a process crashes mid-send. Runs inline by default or as a queue with `flask --app app notify-worker`; a background thread handles reminders and retries every minute.
 - WhatsApp added to `notifications.py` (console and Twilio backends).
 - Fourth test suite (`run_notification_tests`) covers every event, channels and preferences, the inbox, link safety, email verification, retries, queue mode, the worker command, reminder timing and the Twilio WhatsApp request.
+
+## 2026-12-06 — no-shows, owner-confirmed attendance and disputes
+
+- Closed the payment loophole: a job can only be completed once each hired worker's attendance is settled (OTP check-in/out, owner "Confirm attended", or "Mark no-show"). Remaining payments are created only for workers who attended.
+- No-shows: owners can record one 30 minutes after the start for workers who never checked in. The unsent advance is voided, the slot reopens as URGENT on the work day, the worker is notified with a dispute link, and a no-show worker can no longer use the End OTP.
+- Show-Up score now counts only recorded no-shows as misses (workers aren't penalised while an owner hasn't settled attendance); workers with only misses show "⚠ N missed".
+- Disputes: either side can report a problem within 14 days of the work date, with role-specific reasons (including unsafe workplace, with an emergency-number reminder). The other party and admins are notified; one open dispute per person per hire; raisers can withdraw.
+- Admin disputes queue with facts on record (attendance, payments, reliability, contacts), tabs shared with ID verifications, and an open-dispute badge in the nav. Upholding a contested no-show restores attendance and the advance and remaining payment records.
+- Fifth test suite (`run_no_show_and_dispute_tests`); legacy completion tests now settle attendance first.

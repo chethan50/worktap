@@ -65,6 +65,24 @@ India note: commercial SMS needs DLT-registered templates, and WhatsApp business
 outside a 24-hour customer window need Meta-approved templates. Register these with your
 provider before launch.
 
+## Attendance, no-shows and disputes
+
+A job can only be completed once every hired worker's attendance is settled, one of three ways:
+
+1. **OTP**: the worker enters the Start and End codes the owner gives them on site.
+2. **Owner confirms**: "Confirm attended" (available once the shift has started), for when codes weren't used.
+3. **No-show**: "Mark no-show" (from 30 minutes after the start time, only if the worker never checked in).
+   The unsent advance is cancelled, the slot reopens as URGENT if it's still the work day, the worker's
+   Show-Up score drops, and they're told how to dispute it.
+
+Remaining (70%) payments are created only for workers who attended.
+
+Either side can **Report a problem** on a hire, up to 14 days after the work date (worker reasons include
+"marked no-show but I worked", unpaid, unsafe workplace, misrepresented job; owner reasons include work not
+done, misconduct, payment disagreements). The other person and all admins are notified. Admins resolve
+disputes at `/admin/disputes` with a written note both sides see. Upholding a contested no-show restores
+attendance and creates the advance and remaining payment records.
+
 ## Admin access
 
 Admins review worker ID documents at `/admin/verifications`. Sign up normally, then grant

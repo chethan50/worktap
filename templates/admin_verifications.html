@@ -7,6 +7,7 @@
   <p class="text-xs font-bold uppercase tracking-widest text-brand-600">Admin</p>
   <h1 class="mt-1 font-display text-3xl font-extrabold text-slate-900">Worker ID verifications</h1>
   <p class="mt-1.5 text-sm text-slate-600">Review uploaded government ID documents and approve or reject workers.</p>
+  {% with active = 'verifications' %}{% include "_admin_tabs.html" %}{% endwith %}
 
   <div class="mt-7 space-y-6">
     {% for profile in pending_workers %}

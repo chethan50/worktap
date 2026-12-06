@@ -28,7 +28,8 @@ import alerts
 import notifications
 from alerts import notify
 from models import (
-    Application, Job, Notification, OwnerProfile, Payment, Review, User, VerificationCode, WorkerProfile, db, utc_now,
+    Application, Dispute, Job, Notification, OwnerProfile, Payment, Review, User, VerificationCode, WorkerProfile, db,
+    utc_now,
 )
 
 load_dotenv()
@@ -92,6 +93,25 @@ JOB_CATEGORIES = (
     "Writing & Translation", "Data Entry & Admin", "Accounting & Finance",
     "Agriculture", "Manufacturing", "Other",
 )
+NO_SHOW_GRACE = timedelta(minutes=30)
+DISPUTE_WINDOW_DAYS = 14
+DISPUTE_REASONS = {
+    "worker": (
+        ("no_show_contested", "I was marked a no-show but I turned up and worked"),
+        ("payment_not_received", "I haven't received a payment I'm owed"),
+        ("unsafe_workplace", "Unsafe, abusive or harassing workplace"),
+        ("job_misrepresented", "The job was different from the listing"),
+        ("other", "Something else"),
+    ),
+    "owner": (
+        ("work_not_done", "The work wasn't done, or was done badly"),
+        ("misconduct", "Misconduct, theft or harassment by the worker"),
+        ("payment_dispute", "Disagreement about payment"),
+        ("other", "Something else"),
+    ),
+}
+DISPUTE_REASON_LABELS = {key: label for options in DISPUTE_REASONS.values() for key, label in options}
+app.jinja_env.globals["dispute_reason_labels"] = DISPUTE_REASON_LABELS
 DURATION_PRESETS = ("1 hour", "Half day", "1 day", "2 days", "1 week", "2 weeks", "1 month")
 JOBS_PAGE_SIZE = 20
 JOBS_MAX_LIMIT = 500
@@ -184,6 +204,8 @@ with app.app_context():
                 "shift_stage": "VARCHAR(20) NOT NULL DEFAULT 'hired'",
                 "otp_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
                 "reminder_sent_at": "DATETIME",
+                "attendance_method": "VARCHAR(10)",
+                "no_show_marked_at": "DATETIME",
             },
         }
         for table_name, new_columns in required_columns.items():
@@ -267,6 +289,7 @@ def shared_template_data():
         "duration_presets": DURATION_PRESETS,
         "is_admin": bool(user and user.is_admin),
         "max_otp_attempts": MAX_OTP_ATTEMPTS,
+        "open_disputes_count": Dispute.query.filter_by(status="open").count() if user and user.is_admin else 0,
         "logged_in_user": user,
         "unread_notifications": alerts.unread_count(user.id) if user else 0,
         "today": date.today(),
@@ -473,18 +496,11 @@ def worker_reliability(worker_id):
     """Calculate a worker's completed/checked-in shift count and reliability badge."""
     accepted_apps = Application.query.filter_by(worker_id=worker_id, status="accepted").all()
     completed_shifts = sum(
-        1
-        for application in accepted_apps
-        if application.shift_stage in ("checked_in", "completed")
-        or application.job.status == "completed"
+        1 for application in accepted_apps if application.shift_stage in ("checked_in", "completed")
     )
-    missed_past = sum(
-        1
-        for application in accepted_apps
-        if application.shift_stage == "hired"
-        and application.job.status != "completed"
-        and application.job.date_needed < date.today()
-    )
+    # Only no-shows the owner actually recorded count as missed, so a worker isn't
+    # penalised while an owner hasn't settled attendance yet.
+    missed_past = sum(1 for application in accepted_apps if application.shift_stage == "no_show")
     total_evaluated = completed_shifts + missed_past
     if total_evaluated == 0:
         return {
@@ -495,10 +511,15 @@ def worker_reliability(worker_id):
         }
     pct = round((completed_shifts / total_evaluated) * 100)
     unit = "Shift" if completed_shifts == 1 else "Shifts"
+    if completed_shifts:
+        label = f"✓ {completed_shifts} {unit} • {pct}% Show-Up"
+    else:
+        label = f"⚠ {missed_past} missed • 0% Show-Up"
     return {
         "count": completed_shifts,
         "pct": pct,
-        "label": f"✓ {completed_shifts} {unit} • {pct}% Show-Up",
+        "missed": missed_past,
+        "label": label,
         "is_new": False,
     }
 
@@ -1262,8 +1283,20 @@ def owner_dashboard():
             latest_payments_by_application[payment.application_id] = payment
             if payment.status == "pending":
                 pending_payments_by_application[payment.application_id] = payment
+    now_local = alerts.local_now()
+    attendance_actions = {}
+    for application in applications:
+        job = application.job
+        if application.status != "accepted" or job.status not in ("open", "filled"):
+            continue
+        start = alerts.shift_start(job)
+        attendance_actions[application.id] = {
+            "can_confirm": application.shift_stage in ("hired", "checked_in") and now_local >= start,
+            "can_no_show": application.shift_stage == "hired" and now_local >= start + NO_SHOW_GRACE,
+        }
     return render_template(
         "dashboard_owner.html",
+        attendance_actions=attendance_actions,
         user=user,
         jobs=jobs,
         applicant_ratings=applicant_ratings,
@@ -1518,6 +1551,9 @@ def verify_shift_otp(application_id):
     if application.job.status in ("completed", "cancelled"):
         flash("This job is closed, so OTP check-in is no longer available.")
         return redirect(url_for("worker_dashboard"))
+    if application.shift_stage == "no_show":
+        flash("The owner recorded a no-show for this shift. If you're there, ask them to reissue codes, or raise a dispute.")
+        return redirect(url_for("worker_dashboard"))
     if (application.otp_failed_attempts or 0) >= MAX_OTP_ATTEMPTS:
         flash("OTP check-in is locked after too many wrong codes. Ask the owner to issue new codes.")
         return redirect(url_for("worker_dashboard"))
@@ -1556,6 +1592,7 @@ def verify_shift_otp(application_id):
         else:
             application.otp_failed_attempts = 0
             application.shift_stage = "completed"
+            application.attendance_method = "otp"
             db.session.commit()
             notify(
                 application.job.owner, "worker_checked_out", f"{user.name} finished {application.job.title}",
@@ -1640,58 +1677,147 @@ def cancel_job(job_id):
     return redirect(url_for("owner_dashboard"))
 
 
+def ensure_payment(application, payment_type):
+    """Create the advance or remaining payment record for an application if missing."""
+    existing = Payment.query.filter_by(application_id=application.id, payment_type=payment_type).first()
+    if existing:
+        return existing
+    job = application.job
+    if payment_type == "advance":
+        amount = advance_amount(job.pay)
+    else:
+        advance = Payment.query.filter_by(application_id=application.id, payment_type="advance").first()
+        amount = job.pay - (advance.amount if advance else 0)
+    payment = Payment(job_id=job.id, application_id=application.id, amount=amount, payment_type=payment_type)
+    db.session.add(payment)
+    return payment
+
+
+def shift_has_started(job):
+    return alerts.local_now() >= alerts.shift_start(job)
+
+
 @app.route("/jobs/<int:job_id>/complete", methods=["POST"])
 @login_required
 def complete_job(job_id):
-    """Let the posting owner close a staffed or attendance-verified job as completed."""
+    """Close a job once every hired worker's attendance is settled.
+
+    Attendance is settled by the worker's Start + End OTPs, by the owner confirming
+    it by hand, or by the owner recording a no-show. Remaining payments are only
+    created for workers who attended.
+    """
     job = db.get_or_404(Job, job_id)
     accepted_apps = [application for application in job.applications if application.status == "accepted"]
-    all_attendance_verified = bool(accepted_apps) and all(
-        application.shift_stage == "completed" for application in accepted_apps
-    )
+    unresolved = [application for application in accepted_apps if application.shift_stage not in ("completed", "no_show")]
     if job.owner_id != current_user().id:
         flash("You can only complete jobs that you posted.")
-    elif job.status in ("completed", "cancelled"):
-        flash("This job is already closed.")
-    elif accepted_apps and (job.date_needed <= date.today() or all_attendance_verified):
-        pass  # work day has arrived, or every hired worker verified attendance with OTPs
-    else:
-        flash("This job can be completed once its work date arrives or every hired worker has verified attendance.")
         return redirect(url_for("owner_dashboard"))
-    if job.status != "completed":
-        job.status = "completed"
-        for application in job.applications:
-            if application.status != "accepted":
-                continue
-            if Payment.query.filter_by(
-                application_id=application.id, payment_type="remaining"
-            ).first():
-                continue
-            advance_payment = Payment.query.filter_by(
-                application_id=application.id, payment_type="advance"
-            ).first()
-            adv_amount = advance_payment.amount if advance_payment else advance_amount(job.pay)
-            rem_amount = job.pay - adv_amount
-            db.session.add(
-                Payment(
-                    job_id=job.id,
-                    application_id=application.id,
-                    amount=rem_amount,
-                    payment_type="remaining",
-                )
-            )
-        db.session.commit()
-        for application in job.applications:
-            if application.status != "accepted":
-                continue
-            remaining = Payment.query.filter_by(application_id=application.id, payment_type="remaining").first()
-            amount_text = f" Your remaining ₹{format_inr(remaining.amount)} UPI payment is due from the owner." if remaining else ""
+    if job.status in ("completed", "cancelled"):
+        flash("This job is already closed.")
+        return redirect(url_for("owner_dashboard"))
+    if not accepted_apps:
+        flash("Hire at least one worker before completing this job, or cancel it instead.")
+        return redirect(url_for("owner_dashboard"))
+    if unresolved:
+        names = ", ".join(application.worker.name for application in unresolved)
+        flash(f"Settle attendance first: confirm that {names} attended, or mark them as a no-show.")
+        return redirect(url_for("owner_dashboard"))
+
+    job.status = "completed"
+    attended = [application for application in accepted_apps if application.shift_stage == "completed"]
+    for application in attended:
+        ensure_payment(application, "remaining")
+    db.session.commit()
+    for application in accepted_apps:
+        if application.shift_stage == "no_show":
             notify(
-                application.worker, "job_completed", f"Job completed: {job.title}",
-                f"Thanks for your work!{amount_text} Leave a review for the owner when you can.",
-                link=f"/jobs/{job.id}/review",
+                application.worker, "job_completed_no_show", f"Job closed: {job.title}",
+                "You were recorded as a no-show, so no remaining payment is due. If you did attend, "
+                f"raise a dispute within {DISPUTE_WINDOW_DAYS} days.",
+                link=f"/applications/{application.id}/dispute",
             )
-        flash("Job marked as completed.")
+            continue
+        remaining = Payment.query.filter_by(application_id=application.id, payment_type="remaining").first()
+        amount_text = f" Your remaining ₹{format_inr(remaining.amount)} UPI payment is due from the owner." if remaining else ""
+        notify(
+            application.worker, "job_completed", f"Job completed: {job.title}",
+            f"Thanks for your work!{amount_text} Leave a review for the owner when you can.",
+            link=f"/jobs/{job.id}/review",
+        )
+    flash("Job marked as completed.")
+    return redirect(url_for("owner_dashboard"))
+
+
+@app.route("/applications/<int:application_id>/confirm-attendance", methods=["POST"])
+@login_required
+def confirm_attendance(application_id):
+    """Owner confirms by hand that a hired worker attended (e.g. OTPs weren't used)."""
+    application = db.get_or_404(Application, application_id)
+    job = application.job
+    if job.owner_id != current_user().id:
+        flash("You can only manage attendance for your own jobs.")
+    elif application.status != "accepted" or application.shift_stage not in ("hired", "checked_in"):
+        flash("Attendance for this worker is already settled.")
+    elif job.status in ("completed", "cancelled"):
+        flash("This job is closed.")
+    elif not shift_has_started(job):
+        flash("You can confirm attendance once the shift has started.")
+    else:
+        application.shift_stage = "completed"
+        application.attendance_method = "owner"
+        db.session.commit()
+        flash(f"Attendance confirmed for {application.worker.name}.")
+    return redirect(url_for("owner_dashboard"))
+
+
+@app.route("/applications/<int:application_id>/no-show", methods=["POST"])
+@login_required
+def mark_no_show(application_id):
+    """Owner records that a hired worker never arrived.
+
+    Only possible 30 minutes after the start time and before the worker checked in.
+    The slot reopens (as urgent) if the work day isn't over, an unsent advance is
+    voided, and the worker can dispute the record.
+    """
+    application = db.get_or_404(Application, application_id)
+    job = application.job
+    if job.owner_id != current_user().id:
+        flash("You can only manage attendance for your own jobs.")
+        return redirect(url_for("owner_dashboard"))
+    if application.status != "accepted" or application.shift_stage != "hired":
+        flash("Only hired workers who haven't checked in can be marked as a no-show.")
+        return redirect(url_for("owner_dashboard"))
+    if job.status in ("completed", "cancelled"):
+        flash("This job is closed.")
+        return redirect(url_for("owner_dashboard"))
+    if alerts.local_now() < alerts.shift_start(job) + NO_SHOW_GRACE:
+        flash("You can mark a no-show 30 minutes after the shift starts.")
+        return redirect(url_for("owner_dashboard"))
+
+    application.shift_stage = "no_show"
+    application.no_show_marked_at = utc_now()
+    voided = Payment.query.filter_by(application_id=application.id, status="pending").all()
+    for payment in voided:
+        db.session.delete(payment)
+    job.slots_filled = max(0, job.slots_filled - 1)
+    reopened = False
+    if job.status == "filled" and job.date_needed >= alerts.local_now().date():
+        job.status = "open"
+        job.is_urgent = True
+        reopened = True
+    db.session.commit()
+    notify(
+        application.worker, "no_show_recorded", f"No-show recorded: {job.title}",
+        f"The owner reported that you didn't arrive on {job.date_needed.strftime('%d %b')}. This affects your Show-Up score. "
+        f"If you did attend, raise a dispute within {DISPUTE_WINDOW_DAYS} days.",
+        link=f"/applications/{application.id}/dispute",
+    )
+    message = f"{application.worker.name} marked as a no-show."
+    if voided:
+        message += " The unsent advance payment was cancelled."
+    if reopened:
+        message += " The slot is open again as URGENT so you can hire a replacement."
+    flash(message)
     return redirect(url_for("owner_dashboard"))
 
 
@@ -1767,6 +1893,161 @@ def confirm_payment_received(payment_id):
         )
         flash("Payment confirmed as received.")
     return redirect(url_for("view_payment", payment_id=payment.id))
+
+
+def dispute_role(application, user):
+    """'owner' or 'worker' if the user is a party to this hired application, else None."""
+    if application.status != "accepted":
+        return None
+    if user.id == application.job.owner_id:
+        return "owner"
+    if user.id == application.worker_id:
+        return "worker"
+    return None
+
+
+def notify_admins(kind, title, body, link):
+    for admin in User.query.filter_by(is_admin=True).all():
+        notify(admin, kind, title, body, link=link)
+
+
+@app.route("/applications/<int:application_id>/dispute", methods=["GET", "POST"])
+@login_required
+def raise_dispute(application_id):
+    """Either side of a hire can report a problem for an admin to resolve."""
+    application = db.get_or_404(Application, application_id)
+    user = current_user()
+    role = dispute_role(application, user)
+    back = url_for("owner_dashboard" if role == "owner" else "worker_dashboard")
+    if role is None:
+        flash("You can only raise disputes about jobs you hired for or were hired on.")
+        return redirect(url_for("choose_role"))
+    job = application.job
+    if date.today() > job.date_needed + timedelta(days=DISPUTE_WINDOW_DAYS):
+        flash(f"Disputes must be raised within {DISPUTE_WINDOW_DAYS} days of the work date.")
+        return redirect(back)
+    existing = Dispute.query.filter_by(application_id=application.id, raised_by_id=user.id, status="open").first()
+    if existing:
+        flash("You already have an open dispute for this job. Our team will get back to you.")
+        return redirect(back)
+
+    reasons = [
+        (key, label) for key, label in DISPUTE_REASONS[role]
+        if key != "no_show_contested" or application.shift_stage == "no_show"
+    ]
+    other = job.owner if role == "worker" else application.worker
+    if request.method == "GET":
+        return render_template(
+            "raise_dispute.html", application=application, job=job, other=other, reasons=reasons, role=role,
+            preselect="no_show_contested" if application.shift_stage == "no_show" and role == "worker" else "",
+        )
+
+    reason = request.form.get("reason", "")
+    description = request.form.get("description", "").strip()
+    if reason not in {key for key, _ in reasons}:
+        flash("Choose what the problem is.")
+        return redirect(url_for("raise_dispute", application_id=application.id))
+    if not 20 <= len(description) <= 2000:
+        flash("Describe what happened in 20 to 2,000 characters.")
+        return redirect(url_for("raise_dispute", application_id=application.id))
+    dispute = Dispute(
+        application_id=application.id, raised_by_id=user.id, against_id=other.id, reason=reason, description=description,
+    )
+    db.session.add(dispute)
+    db.session.commit()
+    label = DISPUTE_REASON_LABELS[reason]
+    notify(
+        other, "dispute_raised", f"Dispute raised about {job.title}",
+        f"{user.name} reported: “{label}”. WorkTap's team will review it and may contact you.",
+        link="/dashboard/owner" if role == "worker" else "/dashboard/worker",
+    )
+    notify_admins("dispute_admin", f"New dispute: {label}", f"{user.name} vs {other.name} on {job.title}.", "/admin/disputes")
+    flash("Dispute submitted. Our team will review it, usually within 2 working days.")
+    return redirect(back)
+
+
+@app.route("/disputes/<int:dispute_id>/withdraw", methods=["POST"])
+@login_required
+def withdraw_dispute(dispute_id):
+    dispute = db.get_or_404(Dispute, dispute_id)
+    user = current_user()
+    if dispute.raised_by_id != user.id:
+        flash("You can only withdraw disputes you raised.")
+    elif dispute.status != "open":
+        flash("This dispute is already closed.")
+    else:
+        dispute.status = "withdrawn"
+        dispute.resolved_at = utc_now()
+        db.session.commit()
+        notify(
+            dispute.against, "dispute_withdrawn", f"Dispute withdrawn: {dispute.application.job.title}",
+            f"{user.name} withdrew their dispute.", link=None,
+        )
+        flash("Dispute withdrawn.")
+    return redirect(url_for("owner_dashboard" if dispute.application.job.owner_id == user.id else "worker_dashboard"))
+
+
+@app.route("/admin/disputes")
+@admin_required
+def admin_disputes():
+    open_disputes = Dispute.query.filter_by(status="open").order_by(Dispute.created_at.asc()).all()
+    closed = (
+        Dispute.query.filter(Dispute.status != "open").order_by(Dispute.resolved_at.desc()).limit(20).all()
+    )
+    return render_template("admin_disputes.html", open_disputes=open_disputes, closed=closed,
+                           reliability={d.application.worker_id: worker_reliability(d.application.worker_id) for d in open_disputes})
+
+
+def overturn_no_show(application):
+    """Reverse a no-show the admin found was wrong: attendance stands and pay is due."""
+    job = application.job
+    application.shift_stage = "completed"
+    application.attendance_method = "admin"
+    application.no_show_marked_at = None
+    if job.status in ("open", "filled") and job.slots_filled < job.slots_needed:
+        job.slots_filled += 1
+        if job.slots_filled >= job.slots_needed:
+            job.status = "filled"
+    ensure_payment(application, "advance")
+    if job.status == "completed":
+        ensure_payment(application, "remaining")
+
+
+@app.route("/admin/disputes/<int:dispute_id>/resolve", methods=["POST"])
+@admin_required
+def resolve_dispute(dispute_id):
+    dispute = db.get_or_404(Dispute, dispute_id)
+    outcome = request.form.get("outcome", "")
+    note = request.form.get("note", "").strip()
+    if dispute.status != "open":
+        flash("That dispute is already closed.")
+        return redirect(url_for("admin_disputes"))
+    if outcome not in ("upheld", "rejected") or not 5 <= len(note) <= 2000:
+        flash("Choose an outcome and write a short note (5+ characters) explaining the decision.")
+        return redirect(url_for("admin_disputes"))
+    dispute.status = outcome
+    dispute.resolution_note = note
+    dispute.resolved_by_id = current_user().id
+    dispute.resolved_at = utc_now()
+    effect = ""
+    if outcome == "upheld" and dispute.reason == "no_show_contested" and dispute.application.shift_stage == "no_show":
+        overturn_no_show(dispute.application)
+        effect = " The no-show record was removed and payment for the shift is due."
+    db.session.commit()
+    job = dispute.application.job
+    verdict = "in your favour" if outcome == "upheld" else "not in your favour"
+    notify(
+        dispute.raised_by, "dispute_resolved", f"Dispute resolved {verdict}: {job.title}",
+        f"Decision note: {note}{effect}",
+        link=None,
+    )
+    notify(
+        dispute.against, "dispute_resolved", f"Dispute about {job.title} resolved",
+        f"The dispute raised by {dispute.raised_by.name} was {'upheld' if outcome == 'upheld' else 'not upheld'}. Note: {note}{effect}",
+        link=None,
+    )
+    flash(f"Dispute #{dispute.id} marked {outcome}.{effect}")
+    return redirect(url_for("admin_disputes"))
 
 
 @app.route("/admin/verifications")

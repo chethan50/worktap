@@ -232,6 +232,14 @@ def run_tests():
         # ---------------------------------------------------------
         logout(client)
         post_with_csrf(client, "/login", data={"email": "owner@test.com", "password": "pass123"})
+        # Attendance must be settled before completion; the shift is moved into the past so it has started.
+        job.date_needed = date.today() - timedelta(days=1)
+        db.session.commit()
+        blocked_completion = post_with_csrf(client, f"/jobs/{job.id}/complete", follow_redirects=True)
+        assert b"Settle attendance first" in blocked_completion.get_data()
+        assert Payment.query.filter_by(payment_type="remaining").first() is None
+        post_with_csrf(client, f"/applications/{app_obj.id}/confirm-attendance")
+        assert db.session.get(Application, app_obj.id).attendance_method == "owner"
         post_with_csrf(client, f"/jobs/{job.id}/complete")
         remaining = Payment.query.filter_by(payment_type="remaining").first()
         assert remaining is not None
@@ -275,7 +283,8 @@ def run_tests():
         assert partial_job.slots_filled == 1
         assert partial_job.status == "open"  # partially filled, not 'filled'
 
-        # Since date_needed has passed and slots_filled > 0, owner can mark completed
+        # Date has passed: owner confirms attendance by hand, then completes
+        post_with_csrf(client, f"/applications/{p_app.id}/confirm-attendance")
         comp_resp = post_with_csrf(client, f"/jobs/{partial_job.id}/complete", follow_redirects=True)
         assert b"Job marked as completed" in comp_resp.get_data()
         db.session.refresh(partial_job)
@@ -787,7 +796,7 @@ def run_hardening_tests():
 
         # Correctness: a filled job dated in the future can't be completed before work happens
         early = post_with_csrf(client, f"/jobs/{future_job.id}/complete", follow_redirects=True)
-        assert b"can be completed once its work date arrives" in early.get_data()
+        assert b"Settle attendance first" in early.get_data()
         assert db.session.get(Job, future_job.id).status == "filled"
         assert Payment.query.filter_by(job_id=future_job.id, payment_type="remaining").count() == 0
         logout(client)
@@ -1331,8 +1340,220 @@ def run_notification_tests():
     print("ALL NOTIFICATION TESTS PASSED SUCCESSFULLY!")
 
 
+def run_no_show_and_dispute_tests():
+    """No-show records, owner-confirmed attendance, completion gating and disputes."""
+    from datetime import datetime as dt
+    import alerts
+    from models import Dispute, Notification
+    from app import login_ip_limiter, login_limiter
+
+    app.config["TESTING"] = True
+    with app.app_context():
+        reset_db()
+        login_limiter.events.clear()
+        login_ip_limiter.events.clear()
+        client = app.test_client()
+
+        def login(email):
+            logout(client)
+            post_with_csrf(client, "/login", data={"email": email, "password": "pass123"}, fetch_path="/login")
+
+        def kinds(user):
+            return [n.kind for n in Notification.query.filter_by(user_id=user.id).all()]
+
+        owner = create_user("Owner N", "ownern@test.com")
+        anil = create_user("Anil", "anil@test.com")
+        bina = create_user("Bina", "bina@test.com")
+        admin = create_user("Admin N", "adminn@test.com")
+        admin.is_admin = True
+        db.session.add(OwnerProfile(user_id=owner.id, business_name="Hotel", business_type="Hospitality", address="X"))
+        for person in (anil, bina):
+            db.session.add(WorkerProfile(user_id=person.id, bio="b", skills="s", availability="a", upi_id=f"{person.name.lower()}@okicici"))
+
+        def make_job(title, day, start="10:00", end="18:00", slots=1):
+            job = Job(owner_id=owner.id, title=title, description="d", category="Hospitality", pay=1000, slots_needed=slots,
+                      location="Hotel", date_needed=day, start_time=start, end_time=end)
+            db.session.add(job)
+            db.session.commit()
+            return job
+
+        def hire(job, worker):
+            login(worker.email)
+            post_with_csrf(client, f"/jobs/{job.id}/apply", fetch_path="/dashboard/worker")
+            login("ownern@test.com")
+            application = Application.query.filter_by(job_id=job.id, worker_id=worker.id).one()
+            post_with_csrf(client, f"/applications/{application.id}/accept")
+            db.session.refresh(application)
+            return application
+
+        past = make_job("Banquet (yesterday)", date.today() - timedelta(days=1))
+        future = make_job("Banquet (next week)", date.today() + timedelta(days=7))
+        old = make_job("Old gig", date.today() - timedelta(days=20))
+        app_past = hire(past, anil)
+        app_future = hire(future, anil)
+        app_old = hire(old, bina)
+
+        # Too early: no-show and confirmation both need the shift to have started
+        r = post_with_csrf(client, f"/applications/{app_future.id}/no-show", follow_redirects=True)
+        assert b"30 minutes after the shift starts" in r.get_data()
+        r = post_with_csrf(client, f"/applications/{app_future.id}/confirm-attendance", follow_redirects=True)
+        assert b"once the shift has started" in r.get_data()
+        html = client.get("/dashboard/owner").get_data(as_text=True)
+        assert f"/applications/{app_past.id}/no-show" in html and f"/applications/{app_future.id}/no-show" not in html
+        assert f"/applications/{app_past.id}/confirm-attendance" in html
+
+        # Only the job's owner can record a no-show
+        login("bina@test.com")
+        post_with_csrf(client, f"/applications/{app_past.id}/no-show", fetch_path="/dashboard/worker")
+        assert db.session.get(Application, app_past.id).shift_stage == "hired"
+
+        # Record a no-show on yesterday's shift: unsent advance voided, slot freed (not reopened: day is over)
+        login("ownern@test.com")
+        assert Payment.query.filter_by(application_id=app_past.id, status="pending").count() == 1
+        r = post_with_csrf(client, f"/applications/{app_past.id}/no-show", follow_redirects=True)
+        assert b"marked as a no-show" in r.get_data() and b"unsent advance payment was cancelled" in r.get_data()
+        db.session.refresh(app_past)
+        db.session.refresh(past)
+        assert app_past.shift_stage == "no_show" and app_past.no_show_marked_at is not None
+        assert Payment.query.filter_by(application_id=app_past.id).count() == 0
+        assert past.slots_filled == 0 and past.status == "filled"
+        assert "no_show_recorded" in kinds(anil)
+        rel = worker_reliability(anil.id)
+        assert rel["missed"] == 1 and rel["label"] == "⚠ 1 missed • 0% Show-Up"
+        # Can't be settled twice
+        r = post_with_csrf(client, f"/applications/{app_past.id}/confirm-attendance", follow_redirects=True)
+        assert b"already settled" in r.get_data()
+
+        # A no-show worker can't sneak in attendance with the End OTP
+        login("anil@test.com")
+        r = post_with_csrf(client, f"/applications/{app_past.id}/verify-otp", data={"otp_type": "end", "otp": app_past.end_otp},
+                           fetch_path="/dashboard/worker", follow_redirects=True)
+        assert b"recorded a no-show" in r.get_data()
+        assert db.session.get(Application, app_past.id).shift_stage == "no_show"
+        worker_html = client.get("/dashboard/worker").get_data(as_text=True)
+        assert "No-show recorded by the owner" in worker_html and "I was there" in worker_html
+
+        # Same-day no-show reopens the slot as URGENT for a replacement (clock pinned to 11:00 local)
+        real_local_now = alerts.local_now
+        pinned = dt.combine(date.today(), dt.min.time()).replace(hour=11)
+        alerts.local_now = lambda: pinned
+        try:
+            today_job = make_job("Lunch service", pinned.date(), start="10:00", end="15:00")
+            app_today = hire(today_job, bina)
+            db.session.refresh(today_job)
+            assert today_job.status == "filled"
+            r = post_with_csrf(client, f"/applications/{app_today.id}/no-show", follow_redirects=True)
+            assert b"open again as URGENT" in r.get_data()
+            db.session.refresh(today_job)
+            assert today_job.status == "open" and today_job.is_urgent and today_job.slots_filled == 0
+            # ...but at 10:20 (inside the 30-minute grace) it would have been refused
+            alerts.local_now = lambda: pinned.replace(hour=10, minute=20)
+            other_today = make_job("Lunch service 2", pinned.date(), start="10:00", end="15:00")
+            app_other = hire(other_today, anil)
+            r = post_with_csrf(client, f"/applications/{app_other.id}/no-show", follow_redirects=True)
+            assert b"30 minutes after" in r.get_data()
+        finally:
+            alerts.local_now = real_local_now
+
+        # Completing a job where the only hire was a no-show: allowed, no remaining payment, worker told how to dispute
+        r = post_with_csrf(client, f"/jobs/{past.id}/complete", follow_redirects=True)
+        assert b"Job marked as completed" in r.get_data()
+        assert Payment.query.filter_by(application_id=app_past.id, payment_type="remaining").count() == 0
+        assert "job_completed_no_show" in kinds(anil)
+
+        # Disputes: outsiders can't open one; reasons depend on role; descriptions must be meaningful
+        login("bina@test.com")
+        r = client.get(f"/applications/{app_past.id}/dispute")
+        assert r.status_code == 302
+        login("anil@test.com")
+        form = client.get(f"/applications/{app_past.id}/dispute").get_data(as_text=True)
+        assert re.search(r'value="no_show_contested"[^>]* checked>', form), "Contesting the no-show should be preselected"
+        assert 'value="misconduct"' not in form
+        r = post_with_csrf(client, f"/applications/{app_past.id}/dispute", data={"reason": "no_show_contested", "description": "too short"},
+                           follow_redirects=True)
+        assert b"20 to 2,000 characters" in r.get_data()
+        story = "I arrived at 9:50, the manager Ravi let me in and I served until 6pm. Staff can confirm."
+        r = post_with_csrf(client, f"/applications/{app_past.id}/dispute", data={"reason": "no_show_contested", "description": story},
+                           follow_redirects=True)
+        assert b"Dispute submitted" in r.get_data()
+        dispute = Dispute.query.filter_by(application_id=app_past.id).one()
+        assert dispute.status == "open" and dispute.raised_by_id == anil.id and dispute.against_id == owner.id
+        assert "dispute_raised" in kinds(owner) and "dispute_admin" in kinds(admin)
+        r = client.get(f"/applications/{app_past.id}/dispute", follow_redirects=True)
+        assert b"already have an open dispute" in r.get_data()
+        assert "Dispute open" in client.get("/dashboard/worker").get_data(as_text=True)
+
+        # Owners can't use worker-only reasons
+        login("ownern@test.com")
+        r = post_with_csrf(client, f"/applications/{app_past.id}/dispute", data={"reason": "no_show_contested", "description": story},
+                           follow_redirects=True)
+        assert b"Choose what the problem is" in r.get_data()
+        assert "Dispute open" in client.get("/dashboard/owner").get_data(as_text=True)
+
+        # Window: disputes close 14 days after the work date
+        login("bina@test.com")
+        r = client.get(f"/applications/{app_old.id}/dispute", follow_redirects=True)
+        assert b"within 14 days" in r.get_data()
+
+        # Admin queue: only admins; resolution needs a note
+        assert client.get("/admin/disputes").status_code == 302
+        login("adminn@test.com")
+        queue = client.get("/admin/disputes").get_data(as_text=True)
+        assert "Banquet (yesterday)" in queue and "I arrived at 9:50" in queue and "No-Show" in queue
+        assert "Disputes" in client.get("/admin/verifications").get_data(as_text=True)
+        r = post_with_csrf(client, f"/admin/disputes/{dispute.id}/resolve", data={"outcome": "upheld", "note": ""},
+                           fetch_path="/admin/disputes", follow_redirects=True)
+        assert b"short note" in r.get_data()
+        assert db.session.get(Dispute, dispute.id).status == "open"
+
+        # Upholding a contested no-show restores attendance and makes both payments due
+        r = post_with_csrf(client, f"/admin/disputes/{dispute.id}/resolve",
+                           data={"outcome": "upheld", "note": "Two staff members confirmed Anil worked the shift."},
+                           fetch_path="/admin/disputes", follow_redirects=True)
+        assert b"no-show record was removed" in r.get_data()
+        db.session.refresh(app_past)
+        dispute = db.session.get(Dispute, dispute.id)
+        assert dispute.status == "upheld" and dispute.resolved_by_id == admin.id
+        assert app_past.shift_stage == "completed" and app_past.attendance_method == "admin"
+        pays = {p.payment_type: p.amount for p in Payment.query.filter_by(application_id=app_past.id).all()}
+        assert pays == {"advance": 300, "remaining": 700}
+        assert kinds(anil).count("dispute_resolved") == 1 and kinds(owner).count("dispute_resolved") == 1
+        assert worker_reliability(anil.id)["count"] == 1
+        r = post_with_csrf(client, f"/admin/disputes/{dispute.id}/resolve", data={"outcome": "rejected", "note": "again"},
+                           fetch_path="/admin/disputes", follow_redirects=True)
+        assert b"already closed" in r.get_data()
+
+        # A rejected dispute changes nothing
+        login("ownern@test.com")
+        post_with_csrf(client, f"/applications/{app_today.id}/dispute",
+                       data={"reason": "misconduct", "description": "Worker was rude to guests at the start of service."})
+        owner_dispute = Dispute.query.filter_by(raised_by_id=owner.id).one()
+        login("adminn@test.com")
+        post_with_csrf(client, f"/admin/disputes/{owner_dispute.id}/resolve",
+                       data={"outcome": "rejected", "note": "No evidence provided."}, fetch_path="/admin/disputes")
+        assert db.session.get(Dispute, owner_dispute.id).status == "rejected"
+        assert db.session.get(Application, app_today.id).shift_stage == "no_show"
+
+        # Withdrawing: only the raiser, only while open
+        login("anil@test.com")
+        post_with_csrf(client, f"/applications/{app_future.id}/dispute",
+                       data={"reason": "job_misrepresented", "description": "Listing said 6 hours but owner now says 10 hours."})
+        mine = Dispute.query.filter_by(application_id=app_future.id).one()
+        login("ownern@test.com")
+        post_with_csrf(client, f"/disputes/{mine.id}/withdraw")
+        assert db.session.get(Dispute, mine.id).status == "open"
+        login("anil@test.com")
+        r = post_with_csrf(client, f"/disputes/{mine.id}/withdraw", fetch_path="/dashboard/worker", follow_redirects=True)
+        assert b"Dispute withdrawn" in r.get_data()
+        assert db.session.get(Dispute, mine.id).status == "withdrawn"
+        logout(client)
+
+    print("ALL NO-SHOW AND DISPUTE TESTS PASSED SUCCESSFULLY!")
+
+
 if __name__ == "__main__":
     run_tests()
     run_hardening_tests()
     run_phone_and_reset_tests()
     run_notification_tests()
+    run_no_show_and_dispute_tests()

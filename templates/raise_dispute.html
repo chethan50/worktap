@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}Report a problem | WorkTap{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-xl py-4">
+  <p class="text-xs font-bold uppercase tracking-widest text-rose-600">Report a problem</p>
+  <h1 class="font-display text-2xl font-extrabold text-slate-900">{{ job.title }}</h1>
+  <p class="mt-1 text-sm text-slate-500">
+    {{ job.date_needed.strftime('%a %d %b %Y') }} · {{ job.location }} ·
+    {{ 'Worker' if role == 'owner' else 'Owner' }}: <span class="font-semibold text-slate-700">{{ other.name }}</span>
+  </p>
+
+  <form method="post" class="wt-card mt-5 space-y-5 p-6">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <fieldset>
+      <legend class="text-sm font-bold text-slate-700">What went wrong?</legend>
+      <div class="mt-2 space-y-2">
+        {% for key, label in reasons %}
+        <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-3 text-sm transition hover:border-brand-300 has-[:checked]:border-brand-500 has-[:checked]:bg-brand-50">
+          <input type="radio" name="reason" value="{{ key }}" class="mt-0.5 accent-brand-600" required {{ 'checked' if key == preselect }}>
+          <span class="font-semibold text-slate-800">{{ label }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <label class="block">
+      <span class="text-sm font-bold text-slate-700">Describe what happened</span>
+      <textarea class="form-input min-h-[140px]" name="description" minlength="20" maxlength="2000" required
+        placeholder="Include times, what was agreed, and any proof you have (e.g. UPI reference number, who saw you on site)."></textarea>
+      <span class="mt-1 block text-xs text-slate-500">20–2,000 characters. {{ other.name }} will be told a dispute was raised; WorkTap's team decides and may contact you both.</span>
+    </label>
+    {% if role == 'worker' %}
+    <p class="rounded-xl bg-amber-50 p-3 text-xs text-amber-900 ring-1 ring-amber-200">
+      <span class="font-bold">Feeling unsafe right now?</span> Leave the workplace and call 112 (India emergency). Report it here afterwards.
+    </p>
+    {% endif %}
+    <div class="flex items-center justify-between gap-3">
+      <a class="text-sm font-bold text-slate-500 hover:text-slate-700" href="{{ url_for('owner_dashboard' if role == 'owner' else 'worker_dashboard') }}">Cancel</a>
+      <button type="submit" class="rounded-xl bg-rose-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-rose-700">Submit dispute</button>
+    </div>
+  </form>
+
+  {% set mine = application.disputes|selectattr('raised_by_id', 'equalto', logged_in_user.id)|list %}
+  {% if mine %}
+  <div class="mt-6">
+    <h2 class="text-sm font-bold uppercase tracking-wide text-slate-500">Your earlier disputes for this job</h2>
+    {% for dispute in mine %}
+    <div class="mt-2 rounded-xl border border-slate-200 bg-white p-3 text-sm">
+      <span class="dispute-chip dispute-{{ dispute.status }}">{{ dispute.status }}</span>
+      <span class="ml-1 font-semibold text-slate-800">{{ dispute_reason_labels.get(dispute.reason) }}</span>
+      {% if dispute.resolution_note %}<p class="mt-1 text-slate-600">Decision: {{ dispute.resolution_note }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
