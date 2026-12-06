@@ -1,8 +1,12 @@
 # WorkTap
 
-A marketplace for part-time and temporary work. Businesses post urgent on-site shifts or
-multi-day / remote tasks; workers find nearby jobs, check in with one-time codes, and get
-paid directly over UPI. WorkTap never holds money.
+A hyperlocal marketplace for temporary work. Local businesses post short-term jobs, and nearby workers apply.
+
+`Python` `Flask` `SQLAlchemy` `SQLite` · Aug 2026 – Present
+
+- 💸 Workers are **paid directly through UPI** (30% advance, 70% on completion), so WorkTap never holds money.
+- 📍 Workers find jobs near them, and businesses post urgent on-site shifts or multi-day / remote tasks.
+- 🔑 Workers check in on site with a **one-time code**. The app also includes phone verification, login protection, ratings and dispute handling.
 
 ## Quick start (Windows PowerShell)
 
