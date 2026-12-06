@@ -7,3 +7,4 @@
 instance/
 instance/uploads/
 .env
+.env.production

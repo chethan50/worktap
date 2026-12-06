@@ -116,16 +116,88 @@ flask --app app make-admin you@example.com --revoke
 | `SECRET_KEY` | Signs session cookies. If unset, a random key is created in `instance/secret_key`. |
 | `DATABASE_URL` | SQLAlchemy URL. Defaults to SQLite at `instance/tempwork.db`. |
 | `NOMINATIM_CONTACT` | Contact email sent to OpenStreetMap's geocoder (required by its usage policy). |
-| `SESSION_COOKIE_SECURE` | Set to `1` when serving over HTTPS. |
+| `SESSION_COOKIE_SECURE` | Secure-only cookies. Defaults to on when `FORCE_HTTPS=1`. |
 | `FLASK_DEBUG` | `1` enables the debugger. Local development only. |
-| `PORT` | Port for `python app.py` (default 5000). |
+| `PORT` | Port for `python app.py` (default 5000) or `serve.py` (default 8000). |
+| `APP_ENV` | `production` refuses to start without `SECRET_KEY` or with `FLASK_DEBUG`, and warns about SQLite, missing Redis or HTTPS. |
+| `REDIS_URL` | Shares login/signup/geocode rate limits between processes and servers. Falls back to in-memory limits if Redis is down. |
+| `FORCE_HTTPS` | Redirects HTTP to HTTPS (except `/healthz`), sends HSTS, and makes cookies Secure. |
+| `TRUST_PROXY_HOPS` | Number of reverse proxies in front of the app (1 behind Caddy/nginx). Needed for real client IPs and https detection. Keep 0 when exposed directly. |
+| `AUTO_MIGRATE` | Apply pending migrations at startup. Default on for SQLite, off for PostgreSQL. |
+| `BACKUP_DIR`, `BACKUP_KEEP` | Where `backup-db` writes and how many backups it keeps (default `instance/backups`, 14). |
 
-## Production notes
+## Database and migrations
 
-- Serve with a WSGI server (e.g. `waitress-serve --port 8000 app:app` on Windows, gunicorn on Linux) behind HTTPS.
-- Login, signup and geocoding rate limits are in-process; with several worker processes use
-  Flask-Limiter backed by Redis.
-- Schema changes are applied by a small SQLite-only startup routine. Adopt Flask-Migrate
-  (Alembic) before moving to PostgreSQL.
+The schema lives in Alembic migrations under `migrations/` (Flask-Migrate).
+
+```powershell
+flask --app app db upgrade                     # apply migrations (run on every deploy)
+flask --app app db migrate -m "add X column"   # after changing models.py; review the file it writes
+flask --app app db check                       # fails if models and migrations differ
+```
+
+Local SQLite databases are upgraded automatically at startup. A SQLite database created before
+migrations existed is patched in place once and stamped as current. PostgreSQL URLs
+(`postgres://…` or `postgresql://…`) use the psycopg 3 driver automatically.
+
+Run every test suite against PostgreSQL and Redis (the database's tables are dropped, so its name
+must contain "test"):
+
+```powershell
+$env:WORKTAP_TEST_DATABASE_URL = "postgresql://worktap:secret@localhost:5432/worktap_test"
+$env:WORKTAP_TEST_REDIS_URL = "redis://localhost:6379/0"
+python verify_build.py
+```
+
+## Deploying
+
+### Docker (recommended)
+
+`docker-compose.yml` runs PostgreSQL 17, Redis, the app under gunicorn, a notification worker,
+daily backups, and Caddy, which obtains and renews Let's Encrypt HTTPS certificates. On a server
+whose DNS name points at it:
+
+```powershell
+copy .env.production.example .env.production   # set DOMAIN, SECRET_KEY, POSTGRES_PASSWORD, providers
+docker compose --env-file .env.production up -d --build
+docker compose --env-file .env.production exec web flask --app app make-admin you@example.com
+```
+
+The `web` container runs `flask db upgrade` before starting, so deploying a new version is
+`git pull` followed by the same `up -d --build`. Health check: `https://DOMAIN/healthz`.
+
+### Without Docker
+
+- Windows: `python serve.py` (Waitress, `HOST`/`PORT`); Linux: `gunicorn -w 3 -b 127.0.0.1:8000 wsgi:app`.
+- Put it behind a reverse proxy that terminates HTTPS, and set `TRUST_PROXY_HOPS=1`, `FORCE_HTTPS=1`,
+  `APP_ENV=production`, `SECRET_KEY`, `DATABASE_URL` (PostgreSQL) and `REDIS_URL`.
+- Run `flask --app app db upgrade` before starting each new version.
+- With several web processes, set `NOTIFY_SCHEDULER=off` and run one `flask --app app notify-worker`.
+- Never use `python app.py` (Flask's development server) for real users.
+
+## Backups
+
+```powershell
+flask --app app backup-db                 # database + uploaded documents, keeps the newest 14
+flask --app app backup-db --keep 30 --dest D:\worktap-backups
+```
+
+SQLite is copied online and gzipped. PostgreSQL uses `pg_dump --format=custom`, which needs the
+PostgreSQL client tools (set `PG_DUMP` if they aren't on PATH). Uploaded ID documents and licences
+are archived as `.tar.gz`. With Docker the `backup` service does this every
+`BACKUP_INTERVAL_SECONDS` (daily) into the `backups` volume. For an extra backup, run
+`docker compose --env-file .env.production exec backup flask --app app backup-db`.
+Without Docker, schedule the command with Windows Task Scheduler or cron.
+
+Restoring:
+
+```powershell
+# PostgreSQL (pg_restore must be the same major version as pg_dump or newer)
+pg_restore --clean --if-exists --no-owner -d "postgresql://user:pass@host/worktap" worktap-db-YYYYMMDD-HHMMSS.dump
+# SQLite: stop the app, then decompress over instance\tempwork.db
+```
+
+Backups contain personal data and government IDs. Copy them off the server to encrypted
+storage, and test a restore regularly.
 
 See `PROJECT_REPORT.md` for the architecture and `IMPROVEMENT_ROADMAP.md` for what comes next.

@@ -17,7 +17,7 @@ WorkTap already does the hardest part well: two-sided hiring with OTP attendance
 | 2 | ✅ *Done 2026-12-05 (in-app, SMS, WhatsApp, email, 2-hour reminders).* **Notifications**: SMS/WhatsApp/email for new applicant, accepted, shift reminder (2 h before), payment marked sent | Without them, urgent same-day shifts go unfilled because nobody is watching the dashboard. |
 | 3 | ✅ *Done 2026-12-05.* **Password reset** via email/SMS link | No recovery flow exists today. |
 | 4 | ✅ *Done 2026-12-06.* **No-show and dispute handling**: owner marks a hired worker as no-show (blocks their remaining payment, affects Show-Up score); either side can raise a dispute that reaches the admin queue | Today a job completed after its date creates a remaining payment even when nobody checked in. |
-| 5 | **PostgreSQL + Flask-Migrate**, WSGI server, HTTPS, Redis-backed rate limits, nightly backups | Moves from a local prototype to something that can safely hold real users' data. |
+| 5 | ✅ *Done 2026-12-06 (Alembic migrations, PostgreSQL 17 via psycopg 3, gunicorn/Waitress, Caddy HTTPS, Redis-shared rate limits, daily backups, `/healthz`, Docker Compose stack).* **PostgreSQL + Flask-Migrate**, WSGI server, HTTPS, Redis-backed rate limits, nightly backups | Moves from a local prototype to something that can safely hold real users' data. |
 | 6 | **Build Tailwind** instead of loading the CDN script, pin Lucide icons, add a Content-Security-Policy | Faster pages on 3G/4G phones and fewer supply-chain risks. |
 | 7 | **Privacy**: consent at signup, privacy policy, account deletion, ID-document retention limit (e.g. delete 30 days after verification), audit log of admin views | Required under India's DPDP Act 2023 because the app stores government IDs and locations. |
 
@@ -55,4 +55,4 @@ WorkTap already does the hardest part well: two-sided hiring with OTP attendance
 2. Notifications (2)
 3. No-show/dispute flow (4)
 4. ✅ Flexible pay models + field templates (8, 9)
-5. Postgres/migrations/deployment (5), then a public pilot in one city with 2–3 fields (e.g. hospitality, events, tutoring)
+5. ✅ Postgres/migrations/deployment (5); next a a public pilot in one city with 2–3 fields (e.g. hospitality, events, tutoring)

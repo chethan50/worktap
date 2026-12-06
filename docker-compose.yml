@@ -1,0 +1,88 @@
+# Production-style stack: PostgreSQL, Redis, the app (gunicorn), a notification
+# worker, daily backups and Caddy for HTTPS.
+#
+#   copy .env.production.example .env.production   # then fill in the secrets
+#   docker compose --env-file .env.production up -d --build
+#
+x-app: &app
+  build: .
+  env_file: .env.production
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER:-worktap}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-worktap}
+    REDIS_URL: redis://redis:6379/0
+    APP_ENV: production
+    TRUST_PROXY_HOPS: "1"
+    FORCE_HTTPS: "1"
+    NOTIFY_SCHEDULER: "off"
+    BACKUP_DIR: /backups
+  volumes:
+    - instance:/app/instance
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-worktap}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-worktap}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # Rate-limit counters only: nothing worth persisting.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+
+  web:
+    <<: *app
+    command: ["web"]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    healthcheck: { disable: true }
+    depends_on:
+      web: { condition: service_healthy }
+
+  backup:
+    <<: *app
+    command: ["backup"]
+    healthcheck: { disable: true }
+    volumes:
+      - instance:/app/instance
+      - backups:/backups
+    depends_on:
+      web: { condition: service_healthy }
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  instance:
+  backups:
+  caddy_data:
+  caddy_config:

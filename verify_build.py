@@ -6,7 +6,10 @@ import re
 
 # Configure an isolated in-memory SQLite database before importing app so
 # instance/tempwork.db is never modified or dropped during test runs.
-os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+# Set WORKTAP_TEST_DATABASE_URL to run every suite against PostgreSQL instead
+# (its tables are dropped and recreated).
+os.environ["DATABASE_URL"] = os.environ.get("WORKTAP_TEST_DATABASE_URL", "sqlite:///:memory:")
+os.environ.pop("REDIS_URL", None)  # limiter tests opt in to Redis explicitly
 
 from app import (
     MAX_OTP_ATTEMPTS,
@@ -71,10 +74,15 @@ def post_with_csrf(client, url, data=None, follow_redirects=False, fetch_path=No
 def run_tests():
     app.config["TESTING"] = True
     with app.app_context():
-        assert app.config["SQLALCHEMY_DATABASE_URI"] == "sqlite:///:memory:"
-        assert str(db.engine.url) == "sqlite:///:memory:", (
-            f"Refusing to run tests against non-memory database: {db.engine.url}"
-        )
+        # Tests drop every table: only ever run them against memory or an explicit test database.
+        if "WORKTAP_TEST_DATABASE_URL" in os.environ:
+            assert db.engine.url.database and "test" in db.engine.url.render_as_string(hide_password=False).lower(), (
+                "WORKTAP_TEST_DATABASE_URL must name a throwaway test database (include 'test' in it)")
+        else:
+            assert app.config["SQLALCHEMY_DATABASE_URI"] == "sqlite:///:memory:"
+            assert str(db.engine.url) == "sqlite:///:memory:", (
+                f"Refusing to run tests against non-memory database: {db.engine.url}"
+            )
         reset_db()
         admin_email = "admin@test.com"
 
@@ -692,7 +700,7 @@ def run_hardening_tests():
     with app.app_context():
         reset_db()
         for limiter in (login_limiter, login_ip_limiter, signup_limiter):
-            limiter.events.clear()
+            limiter.clear()
         client = app.test_client()
 
         # S4: no hard-coded, guessable session secret
@@ -738,8 +746,8 @@ def run_hardening_tests():
         locked = post_with_csrf(client, "/login", data={"email": "asha@test.com", "password": "longpassword1"},
                                 follow_redirects=True, fetch_path="/login")
         assert b"Too many failed login attempts" in locked.get_data()
-        login_limiter.events.clear()
-        login_ip_limiter.events.clear()
+        login_limiter.clear()
+        login_ip_limiter.clear()
 
         # Seed an owner, two workers and jobs
         owner = create_user("Owner Two", "owner2@test.com")
@@ -866,7 +874,7 @@ def run_hardening_tests():
             raise OSError("secret-internal-host:1234 refused")
 
         app_module.urllib.request.urlopen = failing_urlopen
-        app_module.geocode_limiter.events.clear()
+        app_module.geocode_limiter.clear()
         try:
             failed = client.get("/api/geocode/search?q=uniquequery123")
         finally:
@@ -906,7 +914,7 @@ def run_phone_and_reset_tests():
     with app.app_context():
         reset_db()
         for limiter in (login_limiter, login_ip_limiter, signup_limiter, forgot_limiter):
-            limiter.events.clear()
+            limiter.clear()
         notifications.OUTBOX.clear()
         client = app.test_client()
 
@@ -1137,8 +1145,8 @@ def run_notification_tests():
     os.environ["APP_BASE_URL"] = "https://worktap.example"
     with app.app_context():
         reset_db()
-        login_limiter.events.clear()
-        login_ip_limiter.events.clear()
+        login_limiter.clear()
+        login_ip_limiter.clear()
         notifications.OUTBOX.clear()
         client = app.test_client()
 
@@ -1351,8 +1359,8 @@ def run_no_show_and_dispute_tests():
     app.config["TESTING"] = True
     with app.app_context():
         reset_db()
-        login_limiter.events.clear()
-        login_ip_limiter.events.clear()
+        login_limiter.clear()
+        login_ip_limiter.clear()
         client = app.test_client()
 
         def login(email):
@@ -1563,8 +1571,8 @@ def run_flexible_pay_and_credential_tests():
     app.config["TESTING"] = True
     with app.app_context():
         reset_db()
-        login_limiter.events.clear()
-        login_ip_limiter.events.clear()
+        login_limiter.clear()
+        login_ip_limiter.clear()
         client = app.test_client()
 
         def login(email):
@@ -1772,6 +1780,181 @@ def run_flexible_pay_and_credential_tests():
     print("ALL FLEXIBLE PAY AND CREDENTIAL TESTS PASSED SUCCESSFULLY!")
 
 
+def run_deployment_tests():
+    """Database URLs, migrations, shared rate limits, HTTPS, health checks and backups."""
+    import subprocess
+    import sys
+    import tempfile
+    import app as app_module
+    import backup
+    import ratelimit
+    from app import login_ip_limiter, login_limiter
+
+    app.config["TESTING"] = True
+    with app.app_context():
+        reset_db()
+        login_limiter.clear()
+        login_ip_limiter.clear()
+        client = app.test_client()
+
+        # --- Config helpers -------------------------------------------------------
+        saved = os.environ.get("DATABASE_URL")
+        for raw, expected in [
+            ("postgres://u:p@h:5432/d", "postgresql+psycopg://u:p@h:5432/d"),
+            ("postgresql://u:p@h/d", "postgresql+psycopg://u:p@h/d"),
+            ("postgresql+psycopg://u@h/d", "postgresql+psycopg://u@h/d"),
+            ("", "sqlite:///tempwork.db"),
+        ]:
+            os.environ["DATABASE_URL"] = raw
+            assert app_module.database_url() == expected, raw
+        os.environ["DATABASE_URL"] = saved
+        os.environ["WT_FLAG"] = "Yes"
+        assert app_module.env_flag("WT_FLAG") and not app_module.env_flag("WT_UNSET")
+        assert app_module.env_flag("WT_UNSET", default=True)
+        os.environ["WT_FLAG"] = "0"
+        assert not app_module.env_flag("WT_FLAG", default=True)
+
+        # --- Production settings guard ---------------------------------------------
+        old_env, old_secret = app_module.APP_ENV, os.environ.pop("SECRET_KEY", None)
+        app_module.APP_ENV = "production"
+        try:
+            app_module.check_production_settings()
+            raise AssertionError("production without SECRET_KEY must refuse to start")
+        except RuntimeError as error:
+            assert "SECRET_KEY" in str(error)
+        os.environ["SECRET_KEY"] = "x" * 64
+        app_module.check_production_settings()  # only warnings now
+        app_module.APP_ENV = old_env
+        os.environ.pop("SECRET_KEY")
+        if old_secret:
+            os.environ["SECRET_KEY"] = old_secret
+
+        # --- Rate limiter (memory, Redis when available, Redis-down fallback) ------
+        def exercise(limiter):
+            limiter.clear()
+            for _ in range(3):
+                assert not limiter.is_blocked("1.2.3.4|a@x.com")
+                limiter.hit("1.2.3.4|a@x.com")
+            assert limiter.is_blocked("1.2.3.4|a@x.com")
+            limiter.hit("5.6.7.8|a@x.com")
+            limiter.hit("5.6.7.8|b[1]@x.com")
+            limiter.reset_matching("|a@x.com")
+            assert not limiter.is_blocked("1.2.3.4|a@x.com")
+            limiter.hit("5.6.7.8|b[1]@x.com")
+            limiter.hit("5.6.7.8|b[1]@x.com")
+            assert limiter.is_blocked("5.6.7.8|b[1]@x.com"), "glob characters in keys must not break matching"
+            limiter.clear()
+            assert not limiter.is_blocked("5.6.7.8|b[1]@x.com")
+
+        exercise(ratelimit.SlidingWindowLimiter("t_mem", 3, 60))
+        assert ratelimit.get_redis() is None
+
+        test_redis = os.environ.get("WORKTAP_TEST_REDIS_URL")
+        if test_redis:
+            os.environ["REDIS_URL"] = test_redis
+            ratelimit._redis_client = None
+            shared_a = ratelimit.SlidingWindowLimiter("t_shared", 3, 60)
+            shared_b = ratelimit.SlidingWindowLimiter("t_shared", 3, 60)  # e.g. another worker process
+            exercise(shared_a)
+            for _ in range(3):
+                shared_a.hit("k")
+            assert shared_b.is_blocked("k") and not shared_b.events, "count must be shared through Redis"
+            shared_b.reset("k")
+            assert not shared_a.is_blocked("k")
+            resp = client.get("/healthz")
+            assert resp.get_json()["redis"] == "ok"
+            print("  (Redis limiter checks ran against", test_redis.split("@")[-1] + ")")
+        else:
+            print("  (set WORKTAP_TEST_REDIS_URL to also test the Redis limiter)")
+
+        os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"  # nothing listens there
+        ratelimit._redis_client, ratelimit._redis_disabled_until = None, 0.0
+        fallback = ratelimit.SlidingWindowLimiter("t_down", 2, 60)
+        fallback.hit("k")
+        fallback.hit("k")
+        assert fallback.is_blocked("k"), "Redis outage must fall back to in-memory limits, not fail open"
+        assert ratelimit.get_redis() is None, "after a failure Redis is skipped for a while"
+        resp = client.get("/healthz")
+        assert resp.status_code == 200 and resp.get_json()["redis"] == "unavailable"
+        os.environ.pop("REDIS_URL")
+        ratelimit._redis_client, ratelimit._redis_disabled_until = None, 0.0
+
+        # --- Health check and security headers -------------------------------------
+        resp = client.get("/healthz")
+        assert resp.status_code == 200 and resp.get_json() == {"status": "ok", "database": "ok", "redis": "not configured"}
+        resp = client.get("/login")
+        assert resp.headers["X-Frame-Options"] == "DENY" and resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert "Strict-Transport-Security" not in resp.headers
+
+        # HEAD must never run form handlers (it skips CSRF and counted as a failed login)
+        user = create_user("Head Probe", "head@test.com")
+        db.session.commit()
+        for _ in range(8):
+            assert client.head("/login").status_code == 200
+        assert not login_limiter.events and not login_ip_limiter.is_blocked("127.0.0.1")
+
+        # --- HTTPS enforcement --------------------------------------------------------
+        app_module.FORCE_HTTPS = True
+        try:
+            resp = client.get("/login?next=x")
+            assert resp.status_code == 301 and resp.headers["Location"] == "https://localhost/login?next=x"
+            assert client.get("/healthz").status_code == 200, "health checks stay on plain HTTP for load balancers"
+            resp = client.get("/login", base_url="https://localhost")
+            assert resp.status_code == 200 and "max-age=31536000" in resp.headers["Strict-Transport-Security"]
+        finally:
+            app_module.FORCE_HTTPS = False
+
+        # --- Backups --------------------------------------------------------------------
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "live.db")
+            import sqlite3
+            live = sqlite3.connect(source)
+            live.execute("create table t (x)")
+            live.execute("insert into t values (42)")
+            live.commit()
+            uploads = os.path.join(tmp, "uploads")
+            os.makedirs(uploads)
+            open(os.path.join(uploads, "id.png"), "wb").write(b"img")
+            dest = os.path.join(tmp, "backups")
+            created = []
+            for stamp in ("20260101-000000", "20260102-000000", "20260103-000000"):
+                backup._timestamp = lambda stamp=stamp: stamp
+                made, removed = backup.run_backup(f"sqlite:///{source}", uploads, dest, keep=2)
+                created.extend(made)
+            live.close()
+            names = sorted(os.listdir(dest))
+            assert names == ["worktap-db-20260102-000000.sqlite3.gz", "worktap-db-20260103-000000.sqlite3.gz",
+                             "worktap-uploads-20260102-000000.tar.gz", "worktap-uploads-20260103-000000.tar.gz"], names
+            import gzip
+            import tarfile
+            restored = os.path.join(tmp, "restored.db")
+            with gzip.open(os.path.join(dest, names[1]), "rb") as packed, open(restored, "wb") as out:
+                out.write(packed.read())
+            check = sqlite3.connect(restored)
+            assert check.execute("select x from t").fetchone() == (42,)
+            check.close()
+            with tarfile.open(os.path.join(dest, names[3])) as archive:
+                assert "uploads/id.png" in archive.getnames()
+            try:
+                backup.run_backup("sqlite:///:memory:", uploads, dest)
+                raise AssertionError("in-memory databases can't be backed up")
+            except RuntimeError:
+                pass
+
+        # --- Migrations match the models (fresh SQLite file, upgrade then autogenerate check)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, DATABASE_URL=f"sqlite:///{os.path.join(tmp, 'm.db')}", NOTIFY_SCHEDULER="off")
+            flask_cli = [sys.executable, "-m", "flask", "--app", "app", "db"]
+            here = os.path.dirname(os.path.abspath(__file__))
+            for args in (["upgrade"], ["check"], ["downgrade", "base"], ["upgrade"]):
+                result = subprocess.run(flask_cli + args, cwd=here, env=env, capture_output=True, text=True)
+                assert result.returncode == 0, (args, result.stdout, result.stderr)
+            assert "No new upgrade operations detected" in subprocess.run(
+                flask_cli + ["check"], cwd=here, env=env, capture_output=True, text=True).stdout
+
+    print("ALL DEPLOYMENT TESTS PASSED SUCCESSFULLY!")
+
+
 if __name__ == "__main__":
     run_tests()
     run_hardening_tests()
@@ -1779,3 +1962,4 @@ if __name__ == "__main__":
     run_notification_tests()
     run_no_show_and_dispute_tests()
     run_flexible_pay_and_credential_tests()
+    run_deployment_tests()

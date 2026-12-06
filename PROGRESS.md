@@ -141,3 +141,15 @@ This living log records meaningful project changes in plain language. Add a date
 - `fields.py` holds per-category rules for all 29 categories: suggested pay type and unit, required detail fields (validated server-side) and licences to pre-tick. Job cards show details and licence chips.
 - Worker licences and certificates (14 types): upload with reference and expiry, admin review queue with notes, rejected files deleted, expired ones ignored. Applying is blocked until required documents are uploaded; owners see each applicant's status.
 - Sixth test suite (`run_flexible_pay_and_credential_tests`).
+
+## 2026-12-06 — PostgreSQL, migrations and production deployment
+
+- Flask-Migrate/Alembic owns the schema (`migrations/versions/0001_initial_schema.py`). Pending migrations run at startup for SQLite; production runs `flask db upgrade` on deploy. Older local SQLite databases are patched once and stamped. Verified: upgrade, `db check`, downgrade and upgrade again on SQLite and PostgreSQL.
+- PostgreSQL support with psycopg 3 (`postgres://` URLs are normalised), with pre-ping on pooled connections. All seven test suites pass on PostgreSQL 16 and Redis, as well as in-memory SQLite.
+- Rate limits moved to `ratelimit.py`. With `REDIS_URL` they're shared through Redis sorted sets, with an in-memory fallback if Redis is down.
+- Production serving: `wsgi.py` (gunicorn) and `serve.py` (Waitress on Windows). `TRUST_PROXY_HOPS` enables ProxyFix. `FORCE_HTTPS` adds redirects, HSTS and Secure cookies. Security headers are set on every response. `APP_ENV=production` refuses unsafe settings.
+- `flask backup-db`: gzipped online SQLite copy or a `pg_dump` custom-format dump, plus an uploads archive and rotation. A PostgreSQL backup was restored into a fresh database to confirm it works.
+- `/healthz` reports database and Redis status.
+- Docker Compose stack: PostgreSQL 17, Redis, gunicorn web (migrates on start), notification worker, daily backup loop, and Caddy with automatic HTTPS. Tested locally end to end: HTTP→HTTPS, HSTS, signup over HTTPS stored in PostgreSQL, and backups.
+- Fixed: a HEAD request to any form page (login, signup, password reset…) ran the POST handler without CSRF checks. On login it counted as a failed attempt toward the lockout.
+- Seventh test suite (`run_deployment_tests`).

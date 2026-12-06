@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import urllib.request
@@ -19,14 +20,20 @@ from urllib.parse import quote
 import click
 from dotenv import load_dotenv
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_from_directory, session, url_for
+from flask_migrate import Migrate
+import flask_migrate
 from flask_wtf.csrf import CSRFProtect
 import segno
 from sqlalchemy import text, update
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import secure_filename
 
 import alerts
+import backup
 import fields
 import notifications
+import ratelimit
+from ratelimit import SlidingWindowLimiter
 from alerts import notify
 from models import (
     Application, Dispute, Job, Notification, OwnerProfile, Payment, Review, User, VerificationCode, WorkerCredential,
@@ -34,6 +41,13 @@ from models import (
 )
 
 load_dotenv()
+
+
+def env_flag(name, default=False):
+    """True when an environment variable is set to 1/true/yes/on."""
+    value = os.environ.get(name, "").strip().lower()
+    return value in ("1", "true", "yes", "on") if value else default
+
 
 app = Flask(__name__, instance_relative_config=True)
 os.makedirs(app.instance_path, exist_ok=True)
@@ -61,13 +75,35 @@ def load_secret_key():
 
 
 app.config["SECRET_KEY"] = load_secret_key()
-app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get("DATABASE_URL", "sqlite:///tempwork.db")
+def database_url():
+    """DATABASE_URL, normalised so postgres:// URLs use the psycopg 3 driver."""
+    url = os.environ.get("DATABASE_URL", "").strip() or "sqlite:///tempwork.db"
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+app.config["SQLALCHEMY_DATABASE_URI"] = database_url()
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+if not app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
+    # Drop dead pooled connections (e.g. after a database restart) instead of erroring.
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle": 1800}
 app.config["UPLOAD_FOLDER"] = os.path.join(app.instance_path, "uploads")
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB ID uploads
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+# HTTPS: FORCE_HTTPS redirects plain HTTP, sends HSTS and makes cookies Secure.
+FORCE_HTTPS = env_flag("FORCE_HTTPS")
+app.config["SESSION_COOKIE_SECURE"] = env_flag("SESSION_COOKIE_SECURE", default=FORCE_HTTPS)
+app.config["PREFERRED_URL_SCHEME"] = "https" if FORCE_HTTPS else "http"
+# Behind a reverse proxy (Caddy, nginx, a load balancer) trust this many hops of
+# X-Forwarded-For/-Proto/-Host so client IPs (rate limits) and https detection work.
+# Leave at 0 when the app is reached directly, or clients could spoof their IP.
+TRUST_PROXY_HOPS = int(os.environ.get("TRUST_PROXY_HOPS", "0") or 0)
+if TRUST_PROXY_HOPS:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUST_PROXY_HOPS, x_proto=TRUST_PROXY_HOPS, x_host=TRUST_PROXY_HOPS)
+APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
 ALLOWED_ID_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "pdf"}
 
 MIN_PASSWORD_LENGTH = 8
@@ -128,115 +164,178 @@ JOBS_PAGE_SIZE = 20
 JOBS_MAX_LIMIT = 500
 
 
-class SlidingWindowLimiter:
-    """Small in-process limiter: at most `limit` events per key in `window` seconds.
-
-    Good enough for a single server process. Behind several workers, swap it
-    for Flask-Limiter with a shared Redis store.
-    """
-
-    def __init__(self, limit, window):
-        self.limit, self.window = limit, window
-        self.events = defaultdict(deque)
-        self.lock = threading.Lock()
-
-    def _trim(self, key, now):
-        queue = self.events[key]
-        while queue and now - queue[0] > self.window:
-            queue.popleft()
-        return queue
-
-    def is_blocked(self, key):
-        with self.lock:
-            return len(self._trim(key, time.monotonic())) >= self.limit
-
-    def hit(self, key):
-        with self.lock:
-            now = time.monotonic()
-            self._trim(key, now).append(now)
-
-    def reset(self, key):
-        with self.lock:
-            self.events.pop(key, None)
-
-
-login_limiter = SlidingWindowLimiter(LOGIN_MAX_FAILURES, LOGIN_WINDOW_SECONDS)
-login_ip_limiter = SlidingWindowLimiter(LOGIN_MAX_FAILURES * 4, LOGIN_WINDOW_SECONDS)
-signup_limiter = SlidingWindowLimiter(10, 60 * 60)
-forgot_limiter = SlidingWindowLimiter(10, 60 * 60)
-geocode_limiter = SlidingWindowLimiter(1, 1.0)  # Nominatim policy: max 1 request/second
+# Shared through Redis when REDIS_URL is set (needed with several workers/servers).
+login_limiter = SlidingWindowLimiter("login", LOGIN_MAX_FAILURES, LOGIN_WINDOW_SECONDS)
+login_ip_limiter = SlidingWindowLimiter("login_ip", LOGIN_MAX_FAILURES * 4, LOGIN_WINDOW_SECONDS)
+signup_limiter = SlidingWindowLimiter("signup", 10, 60 * 60)
+forgot_limiter = SlidingWindowLimiter("forgot", 10, 60 * 60)
+geocode_limiter = SlidingWindowLimiter("geocode", 1, 1.0)  # Nominatim policy: max 1 request/second
 _geocode_cache = OrderedDict()
 _geocode_cache_lock = threading.Lock()
 GEOCODE_CACHE_SIZE = 500
 
 db.init_app(app)
+migrate = Migrate(app, db, directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations"),
+                  render_as_batch=True, compare_type=True)
 csrf = CSRFProtect(app)
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 
+def running_db_cli():
+    """True inside `flask db ...`, where Alembic itself manages the schema."""
+    return "flask" in os.path.basename(sys.argv[0]).lower() and "db" in sys.argv[1:]
+
+
+def schema_revisions():
+    """(current, head) Alembic revisions of the connected database."""
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory.from_config(migrate.get_config())
+    with db.engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_revision()
+    return current, script.get_current_head()
+
+
+def prepare_database():
+    """Make sure the schema is in place when the app starts.
+
+    Schema changes are Alembic migrations (`migrations/`). On deploy run
+    `flask --app app db upgrade` (the Docker entrypoint does).
+
+    - AUTO_MIGRATE (default on for SQLite, off otherwise) applies pending
+      migrations at startup.
+    - A SQLite database created before migrations existed is created/patched
+      in place and stamped as up to date.
+    - In-memory test databases just get create_all().
+    """
+    if running_db_cli():
+        return
+    is_sqlite = db.engine.dialect.name == "sqlite"
+    if ":memory:" in app.config["SQLALCHEMY_DATABASE_URI"]:
+        db.create_all()
+        return
+    current, head = schema_revisions()
+    if current is None and is_sqlite:
+        db.create_all()
+        patch_legacy_sqlite()
+        flask_migrate.stamp()
+    elif current != head:
+        if env_flag("AUTO_MIGRATE", default=is_sqlite):
+            flask_migrate.upgrade()
+        else:
+            app.logger.warning("Database schema is at %s but the code expects %s: run `flask --app app db upgrade`.",
+                               current or "nothing", head)
+
+
+def patch_legacy_sqlite():
+    """Add columns that older local SQLite databases are missing.
+
+    Kept for databases created before migrations existed. New schema changes
+    belong in a migration (`flask --app app db migrate -m "..."`), not here.
+    """
+    required_columns = {
+        "users": {
+            "is_admin": "BOOLEAN NOT NULL DEFAULT 0",
+            "phone": "VARCHAR(20)",
+            "phone_verified": "BOOLEAN NOT NULL DEFAULT 0",
+            "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
+            "session_version": "INTEGER NOT NULL DEFAULT 0",
+            "notify_sms": "BOOLEAN NOT NULL DEFAULT 1",
+            "notify_whatsapp": "BOOLEAN NOT NULL DEFAULT 0",
+            "notify_email": "BOOLEAN NOT NULL DEFAULT 1",
+        },
+        "owner_profiles": {
+            "upi_id": "VARCHAR(100)",
+            "saved_address": "VARCHAR(255)",
+            "saved_latitude": "FLOAT",
+            "saved_longitude": "FLOAT",
+        },
+        "worker_profiles": {
+            "latitude": "FLOAT",
+            "longitude": "FLOAT",
+            "upi_id": "VARCHAR(100)",
+            "id_document_filename": "VARCHAR(255)",
+            "verification_status": "VARCHAR(20) NOT NULL DEFAULT 'unverified'",
+        },
+        "jobs": {
+            "latitude": "FLOAT",
+            "longitude": "FLOAT",
+            "duration": "VARCHAR(50) NOT NULL DEFAULT 'Not specified'",
+            "job_mode": "VARCHAR(20) NOT NULL DEFAULT 'shift'",
+            "is_urgent": "BOOLEAN NOT NULL DEFAULT 0",
+            "is_remote": "BOOLEAN NOT NULL DEFAULT 0",
+            "pay_type": "VARCHAR(20) NOT NULL DEFAULT 'fixed'",
+            "pay_rate": "INTEGER",
+            "pay_unit": "VARCHAR(30)",
+            "estimated_units": "FLOAT",
+            "overtime_multiplier": "FLOAT",
+            "details": "TEXT",
+            "required_credentials": "VARCHAR(255)",
+        },
+        "applications": {
+            "pitch": "TEXT",
+            "start_otp": "VARCHAR(4)",
+            "end_otp": "VARCHAR(4)",
+            "shift_stage": "VARCHAR(20) NOT NULL DEFAULT 'hired'",
+            "otp_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "reminder_sent_at": "DATETIME",
+            "attendance_method": "VARCHAR(10)",
+            "no_show_marked_at": "DATETIME",
+            "actual_units": "FLOAT",
+            "final_amount": "INTEGER",
+            "tip_amount": "INTEGER NOT NULL DEFAULT 0",
+        },
+    }
+    for table_name, new_columns in required_columns.items():
+        columns = {row[1] for row in db.session.execute(text(f"PRAGMA table_info({table_name})"))}
+        for column_name, column_type in new_columns.items():
+            if column_name not in columns:
+                db.session.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}"))
+    # SQLite can't add a UNIQUE column in place, so enforce it with an index.
+    db.session.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone ON users (phone)"))
+    db.session.commit()
+
+
+def check_production_settings():
+    """Refuse unsafe settings when APP_ENV=production; warn about weak ones."""
+    if APP_ENV != "production":
+        return
+    problems = []
+    if not os.environ.get("SECRET_KEY", "").strip():
+        problems.append("SECRET_KEY must be set (a key stored in instance/ is lost when a container is replaced)")
+    if env_flag("FLASK_DEBUG"):
+        problems.append("FLASK_DEBUG must be off")
+    if problems:
+        raise RuntimeError("Unsafe production settings: " + "; ".join(problems))
+    if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
+        app.logger.warning("APP_ENV=production with SQLite: use PostgreSQL (DATABASE_URL) for real users.")
+    if not ratelimit.redis_url():
+        app.logger.warning("REDIS_URL is not set: login rate limits are per process, not shared.")
+    if not FORCE_HTTPS:
+        app.logger.warning("FORCE_HTTPS is off: serve production traffic over HTTPS.")
+
+
+check_production_settings()
 with app.app_context():
-    db.create_all()
-    if db.engine.dialect.name == "sqlite":
-        required_columns = {
-            "users": {
-                "is_admin": "BOOLEAN NOT NULL DEFAULT 0",
-                "phone": "VARCHAR(20)",
-                "phone_verified": "BOOLEAN NOT NULL DEFAULT 0",
-                "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
-                "session_version": "INTEGER NOT NULL DEFAULT 0",
-                "notify_sms": "BOOLEAN NOT NULL DEFAULT 1",
-                "notify_whatsapp": "BOOLEAN NOT NULL DEFAULT 0",
-                "notify_email": "BOOLEAN NOT NULL DEFAULT 1",
-            },
-            "owner_profiles": {
-                "upi_id": "VARCHAR(100)",
-                "saved_address": "VARCHAR(255)",
-                "saved_latitude": "FLOAT",
-                "saved_longitude": "FLOAT",
-            },
-            "worker_profiles": {
-                "latitude": "FLOAT",
-                "longitude": "FLOAT",
-                "upi_id": "VARCHAR(100)",
-                "id_document_filename": "VARCHAR(255)",
-                "verification_status": "VARCHAR(20) NOT NULL DEFAULT 'unverified'",
-            },
-            "jobs": {
-                "latitude": "FLOAT",
-                "longitude": "FLOAT",
-                "duration": "VARCHAR(50) NOT NULL DEFAULT 'Not specified'",
-                "job_mode": "VARCHAR(20) NOT NULL DEFAULT 'shift'",
-                "is_urgent": "BOOLEAN NOT NULL DEFAULT 0",
-                "is_remote": "BOOLEAN NOT NULL DEFAULT 0",
-                "pay_type": "VARCHAR(20) NOT NULL DEFAULT 'fixed'",
-                "pay_rate": "INTEGER",
-                "pay_unit": "VARCHAR(30)",
-                "estimated_units": "FLOAT",
-                "overtime_multiplier": "FLOAT",
-                "details": "TEXT",
-                "required_credentials": "VARCHAR(255)",
-            },
-            "applications": {
-                "pitch": "TEXT",
-                "start_otp": "VARCHAR(4)",
-                "end_otp": "VARCHAR(4)",
-                "shift_stage": "VARCHAR(20) NOT NULL DEFAULT 'hired'",
-                "otp_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
-                "reminder_sent_at": "DATETIME",
-                "attendance_method": "VARCHAR(10)",
-                "no_show_marked_at": "DATETIME",
-                "actual_units": "FLOAT",
-                "final_amount": "INTEGER",
-                "tip_amount": "INTEGER NOT NULL DEFAULT 0",
-            },
-        }
-        for table_name, new_columns in required_columns.items():
-            columns = {row[1] for row in db.session.execute(text(f"PRAGMA table_info({table_name})"))}
-            for column_name, column_type in new_columns.items():
-                if column_name not in columns:
-                    db.session.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}"))
-        # SQLite can't add a UNIQUE column in place, so enforce it with an index.
-        db.session.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone ON users (phone)"))
-        db.session.commit()
+    prepare_database()
+
+
+@app.before_request
+def redirect_to_https():
+    if FORCE_HTTPS and not request.is_secure and request.path != "/healthz":
+        return redirect(request.url.replace("http://", "https://", 1), code=301)
+    return None
+
+
+@app.after_request
+def security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)")
+    if FORCE_HTTPS and request.is_secure:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 SCHEDULER_INTERVAL_SECONDS = 60
@@ -279,6 +378,49 @@ def notify_worker_command(once):
         if once:
             return
         time.sleep(SCHEDULER_INTERVAL_SECONDS)
+
+
+@app.cli.command("backup-db")
+@click.option("--dest", default=None, help="Folder for backups (default BACKUP_DIR or instance/backups).")
+@click.option("--keep", default=None, type=int, help="How many backups to keep (default BACKUP_KEEP or 14).")
+@click.option("--no-uploads", is_flag=True, help="Skip the uploaded documents archive.")
+def backup_db_command(dest, keep, no_uploads):
+    """Back up the database and uploaded documents, deleting old backups."""
+    dest = dest or os.environ.get("BACKUP_DIR") or os.path.join(app.instance_path, "backups")
+    keep = keep if keep is not None else int(os.environ.get("BACKUP_KEEP", "14"))
+    try:
+        # engine.url is absolute for SQLite (Flask-SQLAlchemy resolves it against instance/)
+        created, removed = backup.run_backup(db.engine.url, app.config["UPLOAD_FOLDER"], dest,
+                                             keep=keep, include_uploads=not no_uploads)
+    except RuntimeError as error:
+        raise click.ClickException(str(error)) from error
+    for path in created:
+        click.echo(f"wrote {path} ({os.path.getsize(path):,} bytes)")
+    for name in removed:
+        click.echo(f"removed old backup {name}")
+
+
+@app.route("/healthz")
+@csrf.exempt
+def healthz():
+    """Liveness/readiness check for load balancers and uptime monitors."""
+    checks, healthy = {}, True
+    try:
+        db.session.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception:
+        db.session.rollback()
+        checks["database"], healthy = "unavailable", False
+    if ratelimit.redis_url():
+        try:
+            client = ratelimit.get_redis()
+            client.ping()
+            checks["redis"] = "ok"
+        except Exception:
+            checks["redis"] = "unavailable"  # limits fall back to per-process; still serving
+    else:
+        checks["redis"] = "not configured"
+    return jsonify(status="ok" if healthy else "unavailable", **checks), (200 if healthy else 503)
 
 
 @app.cli.command("make-admin")
@@ -770,7 +912,7 @@ def home():
 @app.route("/signup", methods=["GET", "POST"])
 def signup():
     """Create an account, then verify the mobile number with an SMS code."""
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("signup.html", form={})
 
     form = {key: request.form.get(key, "").strip() for key in ("name", "email", "phone")}
@@ -816,7 +958,7 @@ def signup():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     """Authenticate by email or verified phone and save only the user's id in the session."""
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("login.html")
 
     identifier = (request.form.get("identifier") or request.form.get("email") or "").strip()
@@ -895,7 +1037,7 @@ def resend_phone_code():
 def account_phone():
     """Add a mobile number, or change it (which needs re-verification)."""
     user = current_user()
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("account_phone.html", user=user, masked_phone=mask_phone(user.phone))
 
     phone = normalize_phone(request.form.get("phone", ""))
@@ -1019,7 +1161,7 @@ def verify_email():
 @app.route("/forgot-password", methods=["GET", "POST"])
 def forgot_password():
     """Send a reset code to the account's verified phone (and email when configured)."""
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("forgot_password.html")
 
     identifier = request.form.get("identifier", "").strip()
@@ -1055,7 +1197,7 @@ def reset_password():
     identifier = session.get("reset_identifier")
     if not identifier:
         return redirect(url_for("forgot_password"))
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("reset_password.html", identifier=identifier)
 
     password = request.form.get("password", "")
@@ -1081,8 +1223,7 @@ def reset_password():
     session.pop("reset_identifier", None)
     session.pop("user_id", None)
     session.pop("sv", None)
-    for key in [key for key in login_limiter.events if key.endswith(f"|{user.email}")]:
-        login_limiter.reset(key)
+    login_limiter.reset_matching(f"|{user.email}")
     flash("Password updated. Please log in with your new password.")
     return redirect(url_for("login"))
 
@@ -1100,7 +1241,7 @@ def complete_worker_profile():
     """Create or update the optional worker profile for the logged-in account."""
     user = current_user()
     profile = user.worker_profile
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("complete_worker_profile.html", profile=profile)
 
     bio = request.form.get("bio", "").strip()
@@ -1156,7 +1297,7 @@ def complete_owner_profile():
     """Create or update the business profile used when posting jobs."""
     user = current_user()
     profile = user.owner_profile
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("complete_owner_profile.html", profile=profile)
 
     business_name = request.form.get("business_name", "").strip()
@@ -1399,7 +1540,7 @@ def post_job():
     if user.owner_profile is None:
         flash("Complete your owner profile before posting a job.")
         return redirect(url_for("complete_owner_profile"))
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("post_job.html", owner_profile=user.owner_profile)
 
     try:
@@ -1839,7 +1980,7 @@ def complete_job(job_id):
         return redirect(url_for("owner_dashboard"))
 
     attended = [application for application in accepted_apps if application.shift_stage == "completed"]
-    if request.method == "GET":
+    if request.method != "POST":
         advances = {
             application.id: Payment.query.filter_by(application_id=application.id, payment_type="advance").first()
             for application in attended
@@ -2072,7 +2213,7 @@ def raise_dispute(application_id):
         if key != "no_show_contested" or application.shift_stage == "no_show"
     ]
     other = job.owner if role == "worker" else application.worker
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template(
             "raise_dispute.html", application=application, job=job, other=other, reasons=reasons, role=role,
             preselect="no_show_contested" if application.shift_stage == "no_show" and role == "worker" else "",
